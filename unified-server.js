@@ -260,6 +260,15 @@ function activePeerCountInRoom(roomKey) {
 
 function markRoomEmptyIfNeeded(roomKey) {
   if (!roomKey || roomKey === 'lobby' || activePeerCountInRoom(roomKey) > 0) return;
+  // A room that a developer deleted is not brought back by its last member's socket closing after that.
+  if (developerDeletedRooms.has(roomKey)) {
+    const deleted = roomStates.get(roomKey);
+    if (deleted && deleted.saveTimer) clearTimeout(deleted.saveTimer);
+    roomStates.delete(roomKey);
+    try { fs.unlinkSync(roomFile(roomKey)); } catch (error) { if (error.code !== 'ENOENT') console.warn('[storage] failed to remove a deleted room', roomKey, error.message); }
+    stats.savedRooms = roomStates.size;
+    return;
+  }
   const room = getRoomState(roomKey);
   room.lastEmptyAt = Date.now();
   saveRoomState(roomKey, false);
@@ -736,10 +745,12 @@ function sendRoomSnapshot(ws, sinceSeq = 0) {
   // Full restores also need this peer's own post-snapshot changes. Omitting
   // them loses imported tabs/objects when an older snapshot is reapplied.
   const events = room.events.filter(event => event.seq > baseSeq && (!since || gap || event.from !== ws.peerId) && !event.to);
-  // Deletions after what the client has seen. A snapshot only adds and updates, so without them the
-  // objects deleted while this client was away would stay on it for good.
+  // Deletions after what the client has seen: its cursor, or else the snapshot that is made its base again.
+  // A snapshot only adds and updates, so without them the objects deleted while this client was away would
+  // stay on it for good.
+  const seenUpTo = gap ? snapshotSeq : (since > 0 ? since : snapshotSeq);
   const deleted = Object.entries(room.tombstones || {})
-    .filter(([, seq]) => seq > (since > 0 ? since : snapshotSeq))
+    .filter(([, seq]) => seq > seenUpTo)
     .sort((a, b) => a[1] - b[1])
     .map(([identifier]) => identifier);
   if (!includeSnapshot && events.length < 1 && deleted.length < 1) return;

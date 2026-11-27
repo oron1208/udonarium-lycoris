@@ -61,5 +61,17 @@ const held=m=>{const objects=new Map((m.snapshot?.data?.objects||[]).map(c=>[c.i
  assert.equal(m.resync,'gap');assert.ok(m.snapshot&&m.snapshotSeq<since);assert.ok(m.events.every(e=>e.seq>m.snapshotSeq));
  assert.deepEqual([...held(m).keys()].sort(),['o1','o3']);
  record('cursor-in-the-trimmed-log-gets-the-snapshot-as-base-again');
+ // A deletion made after that snapshot, which the client has seen: its cursor is past it. When the log is trimmed
+ // around that cursor, the client is set back to the snapshot, which still holds the object. The deletion is then
+ // told to it again, whatever its cursor says, or the snapshot would bring the object back.
+ await a.call(relay([del('o1')]),['ack']);
+ m=await c.sync(m.seq);assert.ok(!held(m).has('o1'),'the client has seen the deletion');
+ const cursor=m.seq,snapshotBefore=m.snapshotSeq;
+ for(let i=0;i<40;i++)await a.call(relay([upd(ctx('o3','',i/10))]),['ack']);
+ m=await c.sync(cursor);
+ assert.equal(m.resync,'gap');assert.ok(m.snapshot&&m.snapshotSeq===snapshotBefore,'the snapshot is the base again, the same one');
+ assert.ok(held(m).has('o1'),'that snapshot still holds the deleted object');
+ assert.ok(m.deleted&&m.deleted.includes('o1'),'deleted '+JSON.stringify(m.deleted));
+ record('a-deletion-between-the-snapshot-and-the-cursor-is-told-to-a-client-set-back-to-the-snapshot');
  }catch(e){results.push({name:'FAIL',error:e.stack});console.error(e.stack);process.exitCode=1}
  finally{for(const s of sockets)s.close();if(env)await env.close()}})();

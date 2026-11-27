@@ -2,6 +2,7 @@
 // and the page for an unknown path must still be served after it. Found on the public server on 2026-11-27:
 // the answer was written and the handler went on to write the page over it.
 const path = require('node:path'), fs = require('node:fs'), assert = require('node:assert/strict');
+const WS = require('ws'), lz = require('lzbase62'); // lzbase62.compress once in a process
 const root = path.resolve(__dirname, '..'), { fixture, delay } = require('./lib/lightweight-browser.cjs');
 process.env.DEV_ADMIN_TOKEN = 'test-token';
 let env;
@@ -44,6 +45,24 @@ const alive = async () => { try { return (await call('GET', '/v1/status')).statu
   assert.equal((await call('GET', '/api/dev/peers', null, 'wrong-token')).status, 403);
   assert.equal(await alive(), 200);
   record('a-wrong-token-is-refused-and-the-server-stays');
+
+  // A room deleted while a member is still in it stays deleted when that member's socket closes afterwards.
+  const roomKey = 'room:DLD:' + lz.compress('削除') + ':';
+  const file = path.join(env.server, 'data/rooms/' + Buffer.from(roomKey).toString('base64').replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') + '.json');
+  const member = new WS('ws://127.0.0.1:' + env.port + '/signaling');
+  await new Promise((resolve, reject) => { member.on('open', resolve); member.on('error', reject); });
+  const registered = new Promise(resolve => member.on('message', raw => { if (JSON.parse(raw.toString()).type === 'registered') resolve(); }));
+  member.send(JSON.stringify({ type: 'register', id: 'aaaaaaDLD' + lz.compress('削除') + '-', mode: 'relay' }));
+  await registered;
+  const deleted = await call('POST', '/api/dev/delete-room', { roomKey });
+  assert.equal(deleted.status, 200); assert.equal((await deleted.json()).kicked, 1);
+  await new Promise(resolve => member.on('close', resolve));
+  await delay(600);
+  const afterClose = await (await call('GET', '/api/dev/peers')).json();
+  assert.ok(!(afterClose.peers || []).some(peer => peer.roomKey === roomKey), 'still listed');
+  assert.ok(!fs.existsSync(file), 'written back');
+  assert.equal(await alive(), 200);
+  record('a-deleted-room-is-not-brought-back-by-its-members-socket-closing-afterwards');
 } catch (e) { results.push({ name: 'FAIL', error: e.stack }); console.error(e.stack); process.exitCode = 1; }
 finally {
   if (env) await env.close();
