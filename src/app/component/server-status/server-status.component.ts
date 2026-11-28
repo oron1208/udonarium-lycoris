@@ -48,16 +48,24 @@ export class ServerStatusComponent implements OnInit, OnDestroy {
   loading = false;
   error: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private static readonly POLL_MS = 30000;
+  private static readonly POLL_MS = 60000;
 
   ngOnInit() {
     this.refresh();
     this.timer = setInterval(() => this.refresh(), ServerStatusComponent.POLL_MS);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   ngOnDestroy() {
     if (this.timer) clearInterval(this.timer);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
   }
+
+  // The walk behind this figure used to be the heaviest thing on a server that carries rooms: a tab that
+  // nobody is looking at does not ask, and asks as soon as it is looked at again.
+  private onVisibilityChange = () => {
+    if (!document.hidden) this.refresh();
+  };
 
   toggle() { this.expanded = !this.expanded; }
 
@@ -109,7 +117,7 @@ export class ServerStatusComponent implements OnInit, OnDestroy {
   }
 
   private async refresh() {
-    if (this.loading) return;
+    if (this.loading || document.hidden) return;
     this.loading = true;
     try {
       const res = await fetch('/api/status', { cache: 'no-cache' });

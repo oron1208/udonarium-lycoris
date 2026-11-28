@@ -73,6 +73,12 @@ export class WebSocketRelayConnection implements Connection {
   private snapshotSaveTimer: any = null;
   private snapshotSaveDueAt = 0;
   private snapshotDirtyAt = 0;
+  private lastSnapshotSentAt = 0;
+  private snapshotRequestedByServer = false;
+  // A snapshot is the whole room, megabytes in a long session, and every member used to send one a second after
+  // anyone joined and half a minute after any change. A client now sends one of its own accord at most this often
+  // and no sooner than this after its last one; a request from the server is answered at once.
+  private static readonly OWN_SNAPSHOT_MIN_INTERVAL_MS = 20000;
   private forceSnapshotApply = false;
   private bundleDownloaded = false;
   private roomEpoch = 0;
@@ -254,6 +260,7 @@ export class WebSocketRelayConnection implements Connection {
         break;
       case 'snapshot-save-request':
         Logger.debug(`server requested snapshot save, seq=${message.seq}`);
+        this.snapshotRequestedByServer = true;
         this.scheduleSnapshotSave(1000);
         break;
       case 'peers':
@@ -578,11 +585,11 @@ export class WebSocketRelayConnection implements Connection {
     this.snapshotDirtyAt = 0;
   }
 
-  private scheduleSnapshotSave(delayMs: number = 30000) {
+  private scheduleSnapshotSave(delayMs: number = 90000) {
     if (!this.peerContext || !this.peerContext.isRoom) return;
     const now = Date.now();
     if (!this.snapshotDirtyAt) this.snapshotDirtyAt = now;
-    const maxWaitMs = 60000;
+    const maxWaitMs = 120000;
     const dueAt = Math.min(now + delayMs, this.snapshotDirtyAt + maxWaitMs);
     if (this.snapshotSaveTimer != null && this.snapshotSaveDueAt <= dueAt) return;
     if (this.snapshotSaveTimer != null) clearTimeout(this.snapshotSaveTimer);
@@ -605,11 +612,21 @@ export class WebSocketRelayConnection implements Connection {
       this.scheduleSnapshotSave(1000);
       return;
     }
+    const requestedByServer = this.snapshotRequestedByServer;
+    this.snapshotRequestedByServer = false;
+    const sinceLast = Date.now() - this.lastSnapshotSentAt;
+    if (!requestedByServer && sinceLast < WebSocketRelayConnection.OWN_SNAPSHOT_MIN_INTERVAL_MS) {
+      this.snapshotSaveTimer = null;
+      this.snapshotSaveDueAt = 0;
+      this.scheduleSnapshotSave(WebSocketRelayConnection.OWN_SNAPSHOT_MIN_INTERVAL_MS - sinceLast);
+      return;
+    }
     this.snapshotSaveTimer = null;
     this.snapshotSaveDueAt = 0;
     this.snapshotDirtyAt = 0;
     let snapshot = this.createObjectSnapshot();
     Logger.debug(`save snapshot request objects=${snapshot.objects.length}`);
+    this.lastSnapshotSentAt = Date.now();
     this.sendSignal({ type: 'snapshot-save', snapshot });
   }
 
@@ -633,7 +650,7 @@ export class WebSocketRelayConnection implements Connection {
     for (let peerId of added) if (this.callback.onConnect) this.callback.onConnect(peerId);
     for (let peerId of removed) if (this.callback.onDisconnect) this.callback.onDisconnect(peerId);
     if (added.length && this.peerContext && this.peerContext.isRoom) {
-      this.scheduleSnapshotSave(1000);
+      this.scheduleSnapshotSave(3000);
     }
   }
 

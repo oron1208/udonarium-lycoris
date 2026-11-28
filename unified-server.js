@@ -29,8 +29,8 @@ const MAX_MEDIA_BUNDLE_ITEMS = 4096;
 const MAX_MEDIA_BUNDLE_BODY_BYTES = 512 * 1024;
 const MAX_MEDIA_BUNDLE_TOTAL_BYTES = readPositiveSafeIntegerEnv('MEDIA_BUNDLE_MAX_TOTAL_BYTES', 192 * 1024 * 1024);
 const HEARTBEAT_MS = 30000;
-const SAVE_DEBOUNCE_MS = Number(process.env.ROOM_SAVE_DEBOUNCE_MS || 1000);
-const SAVE_MAX_DEBOUNCE_MS = Number(process.env.ROOM_SAVE_MAX_DEBOUNCE_MS || 10000);
+const SAVE_DEBOUNCE_MS = Number(process.env.ROOM_SAVE_DEBOUNCE_MS || 3000);
+const SAVE_MAX_DEBOUNCE_MS = Number(process.env.ROOM_SAVE_MAX_DEBOUNCE_MS || 15000);
 const EMPTY_ROOM_LOBBY_MS = Number(process.env.EMPTY_ROOM_LOBBY_MS || 5 * 60 * 1000);
 const ROOM_GC_MS = Number(process.env.ROOM_GC_MS || 24 * 60 * 60 * 1000);
 const ROOM_GC_INTERVAL_MS = Number(process.env.ROOM_GC_INTERVAL_MS || 60 * 60 * 1000);
@@ -38,9 +38,15 @@ const MEDIA_GC_MS = Number(process.env.MEDIA_GC_MS || 90 * 24 * 60 * 60 * 1000);
 const MEDIA_GC_INTERVAL_MS = Number(process.env.MEDIA_GC_INTERVAL_MS || ROOM_GC_INTERVAL_MS);
 const MEDIA_MAX_TOTAL_BYTES = Number(process.env.MEDIA_MAX_TOTAL_BYTES || 20 * 1024 * 1024 * 1024);
 const MAX_ROOM_EVENTS = Number(process.env.MAX_ROOM_EVENTS || 5000);
-const EVENTS_SNAPSHOT_THRESHOLD = Number(process.env.EVENTS_SNAPSHOT_THRESHOLD || 200);
-const MIN_SNAPSHOT_SAVE_INTERVAL_MS = Number(process.env.MIN_SNAPSHOT_SAVE_INTERVAL_MS || 15000);
-const MIN_SNAPSHOT_EVENT_ADVANCE = Number(process.env.MIN_SNAPSHOT_EVENT_ADVANCE || 100);
+const EVENTS_SNAPSHOT_THRESHOLD = Number(process.env.EVENTS_SNAPSHOT_THRESHOLD || 500);
+const MIN_SNAPSHOT_SAVE_INTERVAL_MS = Number(process.env.MIN_SNAPSHOT_SAVE_INTERVAL_MS || 30000);
+const MIN_SNAPSHOT_EVENT_ADVANCE = Number(process.env.MIN_SNAPSHOT_EVENT_ADVANCE || 200);
+// The figures of /api/status that need every room and the whole media folder are gathered in the background
+// this often. The request itself reads them: with rooms carried by the server, walking the store on every
+// request took seconds of the one thread, and every open tab asks every half minute.
+const STATUS_MEDIA_REFRESH_MS = Number(process.env.STATUS_MEDIA_REFRESH_MS || 30 * 1000);
+// Media files are read this many at a time between yields, so that a cleanup does not stop the server.
+const MEDIA_SCAN_BATCH = Math.max(1, Number(process.env.MEDIA_SCAN_BATCH || 200));
 const MAX_ROOM_TOMBSTONES = Number(process.env.MAX_ROOM_TOMBSTONES || 100000);
 // Chat messages that a client makes for itself about its own connections.
 const PERSONAL_NOTICE_TAG = 'DiceBot to-pl-system-message';
@@ -180,16 +186,51 @@ function saveRoomStateSoon(roomKey) {
   room.saveTimer.unref?.();
 }
 
-function saveRoomState(roomKey, touchUpdatedAt = true) {
+function saveRoomState(roomKey, touchUpdatedAt = true, atOnce = false) {
   const room = roomStates.get(roomKey);
   if (!room || roomKey === 'lobby') return;
   if (touchUpdatedAt) room.updatedAt = new Date().toISOString();
   const serializable = { roomKey: room.roomKey, seq: room.seq, snapshotSeq: room.snapshotSeq || 0, snapshot: room.snapshot || null, events: room.events, updatedAt: room.updatedAt, lastEmptyAt: room.lastEmptyAt || null, tombstones: room.tombstones || {} };
-  const tmp = `${roomFile(roomKey)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(serializable));
-  fs.renameSync(tmp, roomFile(roomKey));
+  if (room.saveTimer) clearTimeout(room.saveTimer);
   room.saveTimer = null;
   room.firstDirtyAt = 0;
+  const text = JSON.stringify(serializable);
+  // A room that just went empty, and everything on shutdown, is written before the call returns. A write that is
+  // still on its way for the same room is then older than this one and is dropped when it lands.
+  if (atOnce) {
+    room.saveSerial = (room.saveSerial || 0) + 1;
+    const file = roomFile(roomKey), tmp = `${file}.${room.saveSerial}.tmp`;
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+    return;
+  }
+  // The write goes on off the event loop: a room of several megabytes no longer stops every other request.
+  // While one write is in flight the next state is kept and written right after it.
+  if (room.writing) {
+    room.pendingSave = text;
+    return;
+  }
+  room.writing = true;
+  writeRoomFile(room, text);
+}
+
+function writeRoomFile(room, text) {
+  room.saveSerial = (room.saveSerial || 0) + 1;
+  const serial = room.saveSerial, file = roomFile(room.roomKey), tmp = `${file}.${serial}.tmp`;
+  fs.promises.writeFile(tmp, text)
+    .then(() => (serial === room.saveSerial ? fs.promises.rename(tmp, file) : fs.promises.unlink(tmp).catch(() => {})))
+    .catch(error => {
+      if (error.code !== 'ENOENT') console.warn('[storage] failed to save a room', room.roomKey, error.message);
+    })
+    .then(() => {
+      if (room.pendingSave != null && roomStates.has(room.roomKey)) {
+        const next = room.pendingSave;
+        room.pendingSave = null;
+        writeRoomFile(room, next);
+        return;
+      }
+      room.writing = false;
+    });
 }
 
 function appendRoomEvent(roomKey, event) {
@@ -271,7 +312,7 @@ function markRoomEmptyIfNeeded(roomKey) {
   }
   const room = getRoomState(roomKey);
   room.lastEmptyAt = Date.now();
-  saveRoomState(roomKey, false);
+  saveRoomState(roomKey, false, true);
 }
 
 function cleanupOldRooms() {
@@ -293,19 +334,115 @@ function cleanupOldRooms() {
   stats.savedRooms = roomStates.size;
 }
 
+// Media identifiers sit in a room's snapshot as plain text; the event log keeps them inside packed binary data,
+// where nothing could read them before either. A room is walked once per snapshot and the walk is kept, so a
+// refresh only walks the rooms whose snapshot changed.
+const roomMediaHashes = new Map();
+
+function walkMediaIdentifiers(value, found) {
+  const stack = [value];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (typeof item === 'string') {
+      MEDIA_HASH_PATTERN.lastIndex = 0;
+      let match;
+      while ((match = MEDIA_HASH_PATTERN.exec(item))) found.add(match[0].toLowerCase());
+    } else if (item && typeof item === 'object') {
+      for (const child of Object.values(item)) if (child != null) stack.push(child);
+    }
+  }
+}
+
+// Everything in the snapshot except the objects is walked at once; the objects are walked step at a time by the returned function.
+function mediaIdentifiersOfRoom(room, step) {
+  const snapshot = room.snapshot, data = (snapshot && snapshot.data) || {};
+  const objects = Array.isArray(data.objects) ? data.objects : [];
+  const found = new Set();
+  walkMediaIdentifiers({ at: snapshot && snapshot.at, from: snapshot && snapshot.from, data: { ...data, objects: [] } }, found);
+  return {
+    snapshot,
+    objects,
+    found,
+    walk: from => {
+      for (let index = from; index < Math.min(objects.length, from + step); index++) walkMediaIdentifiers(objects[index], found);
+    },
+  };
+}
+
 function collectReferencedMediaHashes() {
   const hashes = new Set();
-  for (const room of roomStates.values()) {
-    if (!room || room.roomKey === 'lobby') continue;
-
-    // Room snapshots/events store image/audio identifiers as plain strings.
-    // Server media identifiers are SHA-256 hex hashes, so scan serialized room state.
-    const text = JSON.stringify({ snapshot: room.snapshot || null, events: room.events || [] });
-    let match;
-    MEDIA_HASH_PATTERN.lastIndex = 0;
-    while ((match = MEDIA_HASH_PATTERN.exec(text))) hashes.add(match[0].toLowerCase());
+  for (const [roomKey, room] of roomStates.entries()) {
+    if (!room || roomKey === 'lobby' || !room.snapshot) continue;
+    let held = roomMediaHashes.get(roomKey);
+    if (!held || held.snapshot !== room.snapshot) {
+      const { snapshot, objects, found, walk } = mediaIdentifiersOfRoom(room, Number.MAX_SAFE_INTEGER);
+      walk(0);
+      held = { snapshot, hashes: found };
+      roomMediaHashes.set(roomKey, held);
+    }
+    for (const hash of held.hashes) hashes.add(hash);
+  }
+  for (const roomKey of Array.from(roomMediaHashes.keys())) {
+    const room = roomStates.get(roomKey);
+    if (!room || !room.snapshot) roomMediaHashes.delete(roomKey);
   }
   return hashes;
+}
+
+// The same walk for the refresh in the background, a slice of the objects at a time.
+async function collectReferencedMediaHashesInSteps() {
+  const hashes = new Set();
+  for (const [roomKey, room] of Array.from(roomStates.entries())) {
+    if (!room || roomKey === 'lobby' || !room.snapshot) continue;
+    let held = roomMediaHashes.get(roomKey);
+    if (!held || held.snapshot !== room.snapshot) {
+      const { snapshot, objects, found, walk } = mediaIdentifiersOfRoom(room, MEDIA_SCAN_BATCH);
+      for (let from = 0; from < objects.length; from += MEDIA_SCAN_BATCH) {
+        walk(from);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      // The snapshot may have been replaced while the walk yielded. What was walked is kept under the snapshot
+      // it came from, and the newer one is walked the next time.
+      if (roomStates.get(roomKey) === room) {
+        held = { snapshot, hashes: found };
+        roomMediaHashes.set(roomKey, held);
+      } else {
+        held = null;
+      }
+    }
+    if (held) for (const hash of held.hashes) hashes.add(hash);
+  }
+  return hashes;
+}
+
+async function countSavedMediaInSteps() {
+  let count = 0;
+  for (const kind of ['image', 'audio', 'model']) {
+    try {
+      for (const name of await fs.promises.readdir(path.join(MEDIA_ROOT, kind))) if (/^[a-f0-9]{64}$/i.test(name)) count++;
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('[media-gc] failed to count media', kind, error.message);
+    }
+  }
+  return count;
+}
+
+const mediaFigures = { referenced: null, saved: null, at: 0 };
+let mediaFiguresRefreshing = false;
+async function refreshMediaFigures() {
+  if (mediaFiguresRefreshing) return;
+  mediaFiguresRefreshing = true;
+  try {
+    const referenced = await collectReferencedMediaHashesInSteps();
+    const saved = await countSavedMediaInSteps();
+    mediaFigures.referenced = referenced.size;
+    mediaFigures.saved = saved;
+    mediaFigures.at = Date.now();
+  } catch (error) {
+    console.warn('[media-gc] failed to gather the media figures', error.message);
+  } finally {
+    mediaFiguresRefreshing = false;
+  }
 }
 
 function countSavedMedia() {
@@ -342,21 +479,17 @@ function appendMediaAudit(action, detail = {}) {
 
 function collectMediaReferences() {
   const references = new Map();
-  for (const room of roomStates.values()) {
-    if (!room || room.roomKey === 'lobby') continue;
-    const text = JSON.stringify({ snapshot: room.snapshot || null, events: room.events || [] });
-    const seenInRoom = new Set();
-    let match;
-    MEDIA_HASH_PATTERN.lastIndex = 0;
-    while ((match = MEDIA_HASH_PATTERN.exec(text))) seenInRoom.add(match[0].toLowerCase());
-    for (const hash of seenInRoom) {
+  collectReferencedMediaHashes();
+  for (const [roomKey, held] of roomMediaHashes.entries()) {
+    const room = roomStates.get(roomKey);
+    for (const hash of held.hashes) {
       if (!references.has(hash)) references.set(hash, []);
       references.get(hash).push({
-        roomKey: room.roomKey,
+        roomKey,
         seq: room.seq || 0,
         snapshotSeq: room.snapshotSeq || 0,
         updatedAt: room.updatedAt || null,
-        activePeers: activePeerCountInRoom(room.roomKey),
+        activePeers: activePeerCountInRoom(roomKey),
       });
     }
   }
@@ -387,21 +520,24 @@ function readMediaAuditLogs(limit = 200, filter = {}) {
   return logs.slice(-max).reverse();
 }
 
-function collectMediaEntries() {
+async function collectMediaEntries() {
   const entries = [];
   const references = collectMediaReferences();
   for (const kind of ['image', 'audio', 'model']) {
     const dir = path.join(MEDIA_ROOT, kind);
     let names = [];
     try {
-      names = fs.readdirSync(dir);
+      names = await fs.promises.readdir(dir);
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('[media-gc] failed to read media dir', kind, error.message);
       continue;
     }
 
+    let read = 0;
     for (const name of names) {
       if (!/^[a-f0-9]{64}$/i.test(name)) continue;
+      // With tens of thousands of files the folder is read in slices, and the server serves in between.
+      if (++read % MEDIA_SCAN_BATCH === 0) await new Promise(resolve => setImmediate(resolve));
       const file = path.join(dir, name);
       try {
         const stat = fs.statSync(file);
@@ -473,23 +609,33 @@ function cleanupMediaCapacity(entries, referenced) {
   return deleted;
 }
 
-function cleanupUnreferencedMedia() {
-  const referenced = collectReferencedMediaHashes();
-  const now = Date.now();
-  let deleted = 0;
+let mediaCleanupRunning = false;
+async function cleanupUnreferencedMedia() {
+  if (mediaCleanupRunning) return;
+  mediaCleanupRunning = true;
+  try {
+    const referenced = collectReferencedMediaHashes();
+    const now = Date.now();
+    let deleted = 0;
 
-  const entries = collectMediaEntries();
-  for (const entry of entries) {
-    if (referenced.has(entry.hash)) continue;
-    const ageMs = now - entry.mtimeMs;
-    if (ageMs <= MEDIA_GC_MS) continue;
-    if (deleteMediaEntry(entry, 'expired-unreferenced')) deleted++;
+    const entries = await collectMediaEntries();
+    for (const entry of entries) {
+      if (referenced.has(entry.hash)) continue;
+      const ageMs = now - entry.mtimeMs;
+      if (ageMs <= MEDIA_GC_MS) continue;
+      if (deleteMediaEntry(entry, 'expired-unreferenced')) deleted++;
+    }
+
+    deleted += cleanupMediaCapacity(entries, referenced);
+
+    if (deleted > 0) stats.deletedMedia += deleted;
+    stats.savedMedia = countSavedMedia();
+    mediaFigures.saved = stats.savedMedia;
+  } catch (error) {
+    console.warn('[media-gc] failed to clean up media', error && error.message ? error.message : error);
+  } finally {
+    mediaCleanupRunning = false;
   }
-
-  deleted += cleanupMediaCapacity(entries, referenced);
-
-  if (deleted > 0) stats.deletedMedia += deleted;
-  stats.savedMedia = countSavedMedia();
 }
 
 // ===== Audio Library API =====
@@ -1564,7 +1710,7 @@ async function handleDeveloperApi(req, res, requestPath) {
 
   try {
     if (req.method === 'GET' && requestPath === '/api/dev/status') {
-      const mediaEntries = collectMediaEntries();
+      const mediaEntries = await collectMediaEntries();
       sendJson(res, 200, {
         ok: true,
         enabled: true,
@@ -1588,7 +1734,7 @@ async function handleDeveloperApi(req, res, requestPath) {
       const referenced = String(url.searchParams.get('referenced') || 'all');
       const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
       const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || 500), 2000));
-      let media = collectMediaEntries();
+      let media = await collectMediaEntries();
       if (kind === 'image' || kind === 'audio' || kind === 'model') media = media.filter(entry => entry.kind === kind);
       if (referenced === 'yes') media = media.filter(entry => entry.referenced);
       if (referenced === 'no') media = media.filter(entry => !entry.referenced);
@@ -1984,10 +2130,12 @@ function createAppHandler() {
       savePending: !!room.saveTimer,
       dirtyForMs: room.firstDirtyAt ? Date.now() - room.firstDirtyAt : 0,
     }));
-    const referencedMedia = collectReferencedMediaHashes();
+    // The two figures that need every room and the whole media folder are gathered in the background
+    // (refreshMediaFigures); the request only reads them.
     const media = {
-      saved: countSavedMedia(),
-      referenced: referencedMedia.size,
+      saved: mediaFigures.saved != null ? mediaFigures.saved : stats.savedMedia,
+      referenced: mediaFigures.referenced != null ? mediaFigures.referenced : 0,
+      figuresAt: mediaFigures.at || null,
       gcAfterMs: MEDIA_GC_MS,
       deletedTotal: stats.deletedMedia,
     };
@@ -2271,11 +2419,12 @@ setInterval(() => {
 
 setInterval(cleanupOldRooms, ROOM_GC_INTERVAL_MS).unref();
 setInterval(cleanupUnreferencedMedia, MEDIA_GC_INTERVAL_MS).unref();
+setInterval(refreshMediaFigures, STATUS_MEDIA_REFRESH_MS).unref();
 cleanupOldRooms();
-cleanupUnreferencedMedia();
+void cleanupUnreferencedMedia();
 
 process.on('SIGTERM', () => {
-  for (const roomKey of roomStates.keys()) saveRoomState(roomKey, false);
+  for (const roomKey of roomStates.keys()) saveRoomState(roomKey, false, true);
   process.exit(0);
 });
 
@@ -2286,6 +2435,7 @@ server.listen(httpsPort || PORT, '0.0.0.0', () => {
   console.log(`  Relay WS:  ${scheme === 'https' ? 'wss' : 'ws'}://0.0.0.0:${httpsPort || PORT}/signaling`);
   console.log(`  Status:    ${scheme}://0.0.0.0:${httpsPort || PORT}/api/status`);
   console.log(`  Storage:   ${DATA_ROOT}`);
+  void refreshMediaFigures();
   try {
     const archiverVersion = require('archiver/package.json').version;
     const archiverType = typeof archiver;

@@ -104,6 +104,11 @@ export class AppComponent implements AfterViewInit, OnDestroy {
   private lazyUpdateTimer: NodeJS.Timer = null;
   private developerPollTimer: NodeJS.Timer = null;
   private developerHeartbeatTimer: NodeJS.Timer = null;
+  private developerPollInFlight = false;
+  private developerHeartbeatInFlight = false;
+  // Every open tab asks this often. At three seconds the asking was most of what a busy server got.
+  private static readonly ANNOUNCEMENT_POLL_MS = 10000;
+  private static readonly HEARTBEAT_MS = 20000;
   private developerAnnouncementSeq = 0;
   private developerSessionId = this.loadDeveloperSessionId();
   private developerJoinEntry: any = null;
@@ -837,6 +842,7 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     document.body.classList.remove('udonarium-advanced-room');
     if (this.developerPollTimer != null) clearInterval(this.developerPollTimer);
     if (this.developerHeartbeatTimer != null) clearInterval(this.developerHeartbeatTimer);
+    document.removeEventListener('visibilitychange', this.onDeveloperVisibilityChange);
   }
 
   private loadDeveloperSessionId(): string {
@@ -855,11 +861,19 @@ export class AppComponent implements AfterViewInit, OnDestroy {
   private startDeveloperClientBridge() {
     this.pollDeveloperAnnouncements();
     this.sendDeveloperHeartbeat();
-    this.developerPollTimer = setInterval(() => this.pollDeveloperAnnouncements(), 3000);
-    this.developerHeartbeatTimer = setInterval(() => this.sendDeveloperHeartbeat(), 10000);
+    this.developerPollTimer = setInterval(() => this.pollDeveloperAnnouncements(), AppComponent.ANNOUNCEMENT_POLL_MS);
+    this.developerHeartbeatTimer = setInterval(() => this.sendDeveloperHeartbeat(), AppComponent.HEARTBEAT_MS);
+    document.addEventListener('visibilitychange', this.onDeveloperVisibilityChange);
   }
 
+  // A tab that nobody is looking at does not ask for announcements; it asks as soon as it is looked at again.
+  private onDeveloperVisibilityChange = () => {
+    if (!document.hidden) this.pollDeveloperAnnouncements();
+  };
+
   private async pollDeveloperAnnouncements() {
+    if (document.hidden || this.developerPollInFlight) return;
+    this.developerPollInFlight = true;
     try {
       const response = await fetch(`/api/dev/announcements?since=${this.developerAnnouncementSeq}`, { cache: 'no-cache' });
       if (!response.ok) return;
@@ -870,6 +884,8 @@ export class AppComponent implements AfterViewInit, OnDestroy {
       for (const announcement of announcements) this.handleDeveloperControlMessage(announcement);
     } catch (e) {
       // 開発者機能なので、失敗しても通常プレイは止めない
+    } finally {
+      this.developerPollInFlight = false;
     }
   }
 
@@ -902,6 +918,8 @@ export class AppComponent implements AfterViewInit, OnDestroy {
   }
 
   private async sendDeveloperHeartbeat() {
+    if (this.developerHeartbeatInFlight) return;
+    this.developerHeartbeatInFlight = true;
     try {
       const peerContext = Network.peerContext;
       await fetch('/api/dev/client-heartbeat', {
@@ -918,6 +936,8 @@ export class AppComponent implements AfterViewInit, OnDestroy {
       });
     } catch (e) {
       // 開発者機能なので、失敗しても通常プレイは止めない
+    } finally {
+      this.developerHeartbeatInFlight = false;
     }
   }
 
