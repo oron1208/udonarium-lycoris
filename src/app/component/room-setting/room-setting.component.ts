@@ -65,7 +65,8 @@ export class RoomSettingComponent implements OnInit, OnDestroy {
     let userId = Network.peerContext ? Network.peerContext.userId : PeerContext.generateId();
     this.savePendingRoomMode();
     this.savePendingForceFlat();
-    Network.open(userId, PeerContext.generateId('***'), this.roomName, this.password, this.transport);
+    // The room is this person's own and nobody is in it yet: if P2P is shut out on this line, the server carries it.
+    Network.open(userId, PeerContext.generateId('***'), this.roomName, this.password, this.transport, true);
     this.applyRoomModeToCurrentTables();
     PeerCursor.myCursor.peerId = Network.peerId;
     this.myPeer.reConnectPass = this.password;

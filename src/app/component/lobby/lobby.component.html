@@ -10,6 +10,9 @@
     <button (click)="reload()" [disabled]="isReloading">一覧を更新</button>
     <button (click)="showRoomSetting()">新しいルームを作成する</button>
     <hr/>
+    @if (p2pLookNote) {
+      <div style="font-size: 12px; color: #666; margin-bottom: 6px;">{{p2pLookNote}}</div>
+    }
     @if (rooms.length) {
       <table class="room-list">
         <tr>

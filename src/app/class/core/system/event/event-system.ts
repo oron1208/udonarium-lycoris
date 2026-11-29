@@ -151,6 +151,12 @@ export class EventSystem implements Subject {
     callback.onPeerUnstable = (peerId, health) => {
       this.trigger('PEER_UNSTABLE', { peerId: peerId, health: health });
     }
+
+    callback.onShutOut = (context, carriedOtherwise, reason) => {
+      this.trigger('P2P_SHUT_OUT', {
+        peerId: context.peerId, roomId: context.roomId, roomName: context.roomName, carriedOtherwise: carriedOtherwise, reason: reason,
+      });
+    }
   }
 
   private sendSystemMessage(message: string) {

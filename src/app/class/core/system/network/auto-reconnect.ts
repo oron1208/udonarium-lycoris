@@ -72,6 +72,9 @@ export class AutoReconnect {
     const pc = Network.peerContext;
     const inRoom = !!(pc && pc.isRoom);
     if (!inRoom || Network.isOpen) { this.roomLostSince = 0; return; }
+    // A P2P room is on its way over SkyWay, which may be slow or shut out: Network gives up on it in time and
+    // says so. Reconnecting here would only start the same wait again.
+    if (Network.peerToPeerOpening) { this.roomLostSince = 0; return; }
 
     // 部屋在室のはずなのにシグナリング未接続 → 切断疑い
     if (this.roomLostSince === 0) { this.roomLostSince = Date.now(); return; }

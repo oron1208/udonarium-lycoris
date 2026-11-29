@@ -506,6 +506,16 @@ export class AppComponent implements AfterViewInit, OnDestroy {
           this.chatMessageService.sendSystemMessage(sysTab, `${name}さんの接続が不安定です (health: ${health.toFixed(2)})`, '#B8860B');
         }
         this.lazyNgZoneUpdate(false);
+      })
+      .on('P2P_SHUT_OUT', event => {
+        const name = event.data.roomName + '/' + event.data.roomId;
+        const option = event.data.carriedOtherwise
+          ? { title: '接続方式を変えました', text: `「${name}」を P2P で開けなかったため、サーバー通信で開きました。この部屋はサーバーを経由します。` }
+          : {
+            title: 'P2P の部屋に入れません',
+            text: `「${name}」は P2P で運ばれていますが、この環境から SkyWay に接続できませんでした。\nセキュリティソフトや回線が WebRTC や SkyWay を妨げている場合があります。\n部屋のメンバーに、サーバー通信の部屋で開き直してもらってください。`,
+          };
+        this.ngZone.run(() => this.modalService.open(TextViewComponent, option));
       });
   }
 

@@ -26,10 +26,43 @@ async function fixture(build,label,port=14489,cdp=19591,options={}){
     await call('Runtime.enable');await call('Page.enable');await call('Network.enable');await call('Performance.enable');
     if(options.before)await call('Page.addScriptToEvaluateOnNewDocument',{source:options.before});
     await call('Page.navigate',{url:`http://localhost:${port}/`});await call('Page.bringToFront');
-    await wait("!!window.ng && !!document.querySelector('game-table') && !!document.querySelector('game-character')");
-    await js("window.app=ng.getComponent(document.querySelector('app-root'));window.gt=ng.getComponent(document.querySelector('game-table'));window.peer=ng.getComponent(document.querySelector('peer-menu'));document.querySelector('modal .title-button button')?.click();const style=document.createElement('style');style.textContent='modal,.modal-background{display:none!important}';document.head.append(style);true");
+    // hooks:false is for a build made for production, which has no window.ng: the page is waited for and left as it is.
+    if(options.hooks===false)await wait("!!document.querySelector('game-table') && !!document.querySelector('game-character')");
+    else{await wait("!!window.ng && !!document.querySelector('game-table') && !!document.querySelector('game-character')");
+    await js("window.app=ng.getComponent(document.querySelector('app-root'));window.gt=ng.getComponent(document.querySelector('game-table'));window.peer=ng.getComponent(document.querySelector('peer-menu'));document.querySelector('modal .title-button button')?.click();const style=document.createElement('style');style.textContent='modal,.modal-background{display:none!important}';document.head.append(style);true");}
     return s;
   }
   return {root,out,web,server,port,origin:`http://localhost:${port}`,browser,clients,children,delay,close:async()=>{for(const s of clients)s.ws.close();for(const child of children)child.kill('SIGTERM');await delay(300);}};
 }
-module.exports={fixture,delay,root};
+// SkyWay shut out of a page before any of its scripts runs. "silent" never answers, as a line that drops the
+// traffic without a word; "refused" fails at once. Everything else is left alone. It is a script for the page.
+const shutSkyWay = mode => '(() => {'
+  + ' const Real = window.WebSocket;'
+  + ' const Shadow = function (url, protocols) {'
+  + '   const target = String(url);'
+  + '   if (!/skyway/i.test(target)) return protocols === undefined ? new Real(url) : new Real(url, protocols);'
+  + '   const socket = new EventTarget();'
+  + '   socket.url = target; socket.readyState = 0; socket.binaryType = "blob"; socket.bufferedAmount = 0;'
+  + '   socket.extensions = ""; socket.protocol = "";'
+  + '   Object.setPrototypeOf(socket, Real.prototype);'
+  + '   socket.send = () => {}; socket.close = () => {};'
+  + '   if ("' + mode + '" === "refused") setTimeout(() => {'
+  + '     socket.readyState = 3;'
+  + '     socket.dispatchEvent(new Event("error"));'
+  + '     socket.dispatchEvent(new CloseEvent("close", { code: 1006, wasClean: false }));'
+  + '   }, 30);'
+  + '   window.skywaySockets = (window.skywaySockets || 0) + 1;'
+  + '   return socket;'
+  + ' };'
+  + ' Shadow.prototype = Real.prototype;'
+  + ' for (const key of ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]) Shadow[key] = Real[key];'
+  + ' const realFetch = window.fetch.bind(window);'
+  + ' window.fetch = function (input, init) {'
+  + '   const target = typeof input === "string" ? input : (input && input.url) || "";'
+  + '   if (!/skyway/i.test(target)) return realFetch(input, init);'
+  + '   if ("' + mode + '" === "refused") return Promise.reject(new TypeError("Failed to fetch"));'
+  + '   return new Promise(() => {});'
+  + ' };'
+  + ' window.WebSocket = Shadow;'
+  + '})();';
+module.exports={fixture,delay,root,shutSkyWay};

@@ -36,6 +36,8 @@ export class LobbyComponent implements OnInit, OnDestroy {
   transportLabel = transportLabel;
 
   isReloading: boolean = false;
+  // Said when the lobby could not look for P2P rooms because SkyWay gave no answer.
+  p2pLookNote = '';
 
   help: string = '「一覧を更新」ボタンを押すと接続可能なルーム一覧を表示します。';
 
@@ -84,7 +86,9 @@ export class LobbyComponent implements OnInit, OnDestroy {
     this.help = '検索中...';
     this.rooms = [];
     let peersOfroom: { [room: string]: { peerContexts: PeerContext[], transport: RoomTransport } } = {};
-    for (let listed of await Network.listLobby()) {
+    const listedRooms = await Network.listLobby();
+    this.p2pLookNote = Network.peerToPeerLookNote;
+    for (let listed of listedRooms) {
       let context = PeerContext.parse(listed.peerId);
       let alias = context.roomId + context.roomName;
       if (!(alias in peersOfroom)) {

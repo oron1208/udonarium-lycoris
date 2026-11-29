@@ -9,6 +9,8 @@ export class ConnectionCallback {
   onError!: (peerId: string, errorType: string, errorMessage: string, errorObject: any) => void;
   /** ピアの接続品質が低下した際に呼ばれる（チャット通知用） */
   onPeerUnstable?: (peerId: string, health: number) => void;
+  /** SkyWay に接続できなかったとき。自分で作った部屋ならサーバー通信で開き直したあと、入れなかった部屋ならロビーへ戻したあとに呼ばれる。 */
+  onShutOut?: (context: IPeerContext, carriedOtherwise: boolean, reason: string) => void;
 }
 
 export interface Connection {

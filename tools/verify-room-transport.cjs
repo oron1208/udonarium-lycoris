@@ -104,6 +104,8 @@ const listRooms = () => rawSocket({ type: 'list' }, reply => {
 });
 // A member of a room carried by the server. It stays for the rest of the run.
 const keepRoom = () => rawSocket({ type: 'register', id: 'ffffffRLF' + KEPT_NAME + '-', mode: 'relay' }, reply => ['registered', 'error'].includes(reply.type));
+// A member of a room carried by SkyWay, which the server's lobby knows only because it announces itself there.
+const keepP2pRoom = () => rawSocket({ type: 'register', id: 'ppppppP2Q' + KEPT_NAME + '-', mode: 'p2p' }, reply => ['registered', 'error'].includes(reply.type));
 
 const browsersLeft = () => Number(execSync("ps -eo args | grep -c 'user-data-dir=.*room-transport-'").trim() || 0);
 function execSync(command) {
@@ -201,24 +203,33 @@ function execSync(command) {
     await click(c, 'document.querySelector("room-setting input[name=roomTransport][value=p2p]")');
     await nameRoom(c, 'あえてP2P');
     await click(c, button('room-setting', '新しいルームを作成'));
-    await c.wait('peer.networkService.transport === "p2p"');
-    await delay(1000);
-    const sc = await state(c);
-    const message = await listRooms();
-    const announced = Object.keys(message.transports || {});
-    report('a-room-made-as-p2p-is-carried-that-way', sc.transport === 'p2p', sc);
-    report('a-p2p-room-announces-itself-to-the-lobby', announced.length === 1 && message.peers.includes(announced[0]), announced);
+    await c.wait('peer.networkService.peerContext.roomName === "あえてP2P"', 300);
     const p2pRoom = await roomOf(c);
     if (realSkyWay) {
+      await c.wait('peer.networkService.transport === "p2p"');
+      await delay(1000);
+      const sc = await state(c);
+      const message = await listRooms();
+      const announced = Object.keys(message.transports || {});
+      report('a-room-made-as-p2p-is-carried-that-way', sc.transport === 'p2p', sc);
+      report('a-p2p-room-announces-itself-to-the-lobby', announced.length === 1 && message.peers.includes(announced[0]), announced);
       await c.wait('peer.networkService.isOpen', 900);
       report('a-p2p-room-opens-over-skyway', true, await state(c));
+    } else {
+      // SkyWay is not reached here. The room is this person's own, so the server carries it once SkyWay has refused.
+      await c.wait('peer.networkService.isOpen && peer.networkService.transport === "relay"', 300);
+      await delay(700);
+      const sc = await state(c);
+      const announced = Object.keys((await listRooms()).transports || {});
+      report('a-p2p-room-skyway-refuses-is-opened-again-by-the-server', sc.transport === 'relay' && sc.open && sc.room === 'あえてP2P' && announced.length === 0, { ...sc, announced });
     }
 
     await openLobby(d);
     await d.wait('!ng.getComponent(document.querySelector("lobby")).isReloading', 300);
     await d.wait(listed('あえてP2P'), 300);
     const row2 = await rowOf(d, 'あえてP2P');
-    report('the-lobby-names-a-p2p-room', row2 && row2.transport === 'p2p' && row2.badge === 'P2P', row2);
+    report(realSkyWay ? 'the-lobby-names-a-p2p-room' : 'the-lobby-names-the-room-the-server-carries',
+      row2 && row2.transport === (realSkyWay ? 'p2p' : 'relay') && row2.badge === (realSkyWay ? 'P2P' : 'サーバー通信'), row2);
     if (realSkyWay) {
       // What a P2P room is for: two members, member to member.
       await joinRow(d, 'あえてP2P');
@@ -244,12 +255,28 @@ function execSync(command) {
     // 5. A list that is out of date: the room is tried the other way, and taken the way it is carried.
     await d.js('(() => { const n = peer.networkService; window.__errors = []; const previous = n.callback.onError;' +
       ' n.callback.onError = (...args) => { window.__errors.push(args[1]); if (previous) previous(...args); }; return true; })()');
-    await d.js('peer.networkService.open("guest", ' + quoted([p2pRoom.roomId, p2pRoom.roomName]) + ', "", "relay"); true');
-    await d.wait('peer.networkService.transport === "p2p"', 100);
-    await delay(700);
-    let sd = await state(d);
-    let errors = await d.js('window.__errors');
-    report('a-stale-listing-is-corrected-to-the-rooms-way', sd.transport === 'p2p' && !errors.includes('transport-mismatch'), { ...sd, errors });
+    let sd, errors;
+    if (realSkyWay) {
+      await d.js('peer.networkService.open("guest", ' + quoted([p2pRoom.roomId, p2pRoom.roomName]) + ', "", "relay"); true');
+      await d.wait('peer.networkService.transport === "p2p"', 100);
+      await delay(700);
+      sd = await state(d);
+      errors = await d.js('window.__errors');
+      report('a-stale-listing-is-corrected-to-the-rooms-way', sd.transport === 'p2p' && !errors.includes('transport-mismatch'), { ...sd, errors });
+    } else {
+      // A room carried by SkyWay which the list says the server carries. It is tried SkyWay's way. SkyWay refuses, so
+      // the person is told and comes back to the lobby instead of being left waiting.
+      await keepP2pRoom();
+      await d.js('(() => { window.shutOuts = []; const n = peer.networkService, previous = n.callback.onShutOut;' +
+        ' n.callback.onShutOut = (context, carried, reason) => { shutOuts.push({ carried, reason, roomId: context.roomId }); if (previous) previous(context, carried, reason); }; return true; })()');
+      await d.js('peer.networkService.open("guest", "P2Q", ' + JSON.stringify(KEPT_ROOM) + ', "", "relay"); true');
+      await d.wait('peer.networkService.transport === "p2p"', 100);
+      await d.wait('shutOuts.length === 1 && peer.networkService.transport === "relay" && peer.networkService.peerContext.roomName === ""', 100);
+      sd = await state(d);
+      errors = await d.js('window.__errors');
+      report('a-stale-listing-is-corrected-to-the-rooms-way-and-a-refused-skyway-brings-the-person-back',
+        sd.transport === 'relay' && sd.room === '' && !errors.includes('transport-mismatch'), { ...sd, errors, shutOuts: await d.js('shutOuts') });
+    }
 
     // A room carried by the server, entered as if it were a P2P room.
     await keepRoom();

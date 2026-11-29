@@ -16,6 +16,14 @@ const MODE_OF_TRANSPORT: { [transport: string]: string } = {
 };
 const ROOM_TRANSPORTS_KEY = 'udonarium.roomTransports.v1';
 const ROOM_TRANSPORTS_MAX = 200;
+// When SkyWay gave no answer to the look for P2P rooms, the lobby is not made to wait for it again before then.
+const P2P_LOOK_KEY = 'udonarium.p2pLookNotBefore.v1';
+const P2P_LOOK_AGAIN_MS = 5 * 60 * 1000;
+// How long a room may take to open over SkyWay before the client gives up on it.
+const P2P_OPEN_LIMIT_MS = 15000;
+// A room that is only joined may fail over SkyWay at once while the list is out of date and the room is carried the
+// other way. The server's word is given this long to arrive first.
+const P2P_CORRECTION_GRACE_MS = 2000;
 
 type QueueItem = { data: any, sendTo: string };
 type ConnectionClass = new (...args: any[]) => Connection;
@@ -64,6 +72,10 @@ export class Network {
   private roomTransports = new Map<string, RoomTransport>(readStoredRoomTransports());
   private beacon: RoomBeacon = null;
   private lastCorrection: { room: string, transport: RoomTransport, at: number } = null;
+  // The P2P room that is being opened, and the timer that waits for it.
+  private p2pWatch: { connection: Connection, made: boolean, grace?: boolean, reason?: string } = null;
+  private p2pWatchTimer: any = null;
+  private p2pLookNote = '';
 
   private constructor() {
     Logger.debug('Network ready...');
@@ -76,7 +88,9 @@ export class Network {
   open(peerId?: string)
   open(userId: string, roomId: string, roomName: string, password: string)
   open(userId: string, roomId: string, roomName: string, password: string, transport: RoomTransport)
+  open(userId: string, roomId: string, roomName: string, password: string, transport: RoomTransport, made: boolean)
   open(...args: any[]) {
+    this.clearP2pWatch();
     if (this.connectionClassPromise || (this.connection && this.connection.peerContext)) {
       Logger.warn('It is already opened.');
       this.close();
@@ -100,11 +114,14 @@ export class Network {
     this.closeBeacon();
     this.connection.open.apply(this.connection, args.slice(0, 4));
     this.openBeacon(transport);
+    // A room made as P2P may be shut out on this line. The sixth argument says that the room is this person's own.
+    if (transport === 'p2p' && this.roomTransportIsOptional) this.watchP2p(this.connection, !!args[5]);
 
     window.addEventListener('unload', this.callbackUnload, false);
   }
 
   connectionClose(){//円柱デバッグ
+    this.clearP2pWatch();
     this.closeBeacon();
     if (this.connection) this.connection.close();
     this.connection = null;
@@ -115,6 +132,7 @@ export class Network {
  }
 
   private close() {
+    this.clearP2pWatch();
     this.closeBeacon();
     if (this.connection) this.connection.close();
     this.connection = null;
@@ -219,6 +237,15 @@ export class Network {
     return this.roomTransportIsOptional && !!(this.connection && (this.connection as any).p2pAvailable);
   }
 
+  /** True when SkyWay did not answer the last look, and the time to look again has not come. */
+  get peerToPeerLookDelayed(): boolean { return Date.now() < this.p2pLookNotBefore(); }
+
+  /** True while a P2P room is being opened and SkyWay has not answered yet. Network itself gives up on it in time. */
+  get peerToPeerOpening(): boolean { return !!this.p2pWatch; }
+
+  /** What the lobby is told when P2P rooms could not be looked for. */
+  get peerToPeerLookNote(): string { return this.p2pLookNote; }
+
   /** Every member the lobby can find, with the way its room is carried. */
   async listLobby(): Promise<ListedPeer[]> {
     const listed: ListedPeer[] = [];
@@ -234,13 +261,27 @@ export class Network {
     const p2pPeerIds: string[] = (this.connection && (this.connection as any).p2pPeerIds) || [];
     const carriedHere: RoomTransport = this.roomTransportIsOptional ? 'relay' : this.defaultTransport();
     for (const peerId of await this.listAllPeers()) take(peerId, p2pPeerIds.includes(peerId) ? 'p2p' : carriedHere);
-    // Rooms made as P2P rooms by clients that do not announce themselves on this server.
-    if (this.peerToPeerAvailable) for (const peerId of await this.listPeerToPeerLobby()) take(peerId, 'p2p');
+    // Rooms made as P2P rooms by clients that do not announce themselves on this server. When SkyWay does not
+    // answer, the lobby is not made to wait for it again for a while.
+    this.p2pLookNote = '';
+    if (this.peerToPeerAvailable && this.peerToPeerLookDelayed) {
+      this.p2pLookNote = '先ほど SkyWay に接続できなかったため、P2P の部屋は探していません。しばらくしてから「一覧を更新」してください。';
+    } else if (this.peerToPeerAvailable) {
+      const elsewhere = await this.listPeerToPeerLobby();
+      if (elsewhere) {
+        this.rememberP2pLook(0);
+        for (const peerId of elsewhere) take(peerId, 'p2p');
+      } else {
+        this.rememberP2pLook(Date.now() + P2P_LOOK_AGAIN_MS);
+        this.p2pLookNote = 'SkyWay に接続できなかったため、P2P の部屋は探せませんでした。しばらくしてから「一覧を更新」してください。';
+      }
+    }
     return listed;
   }
 
-  /** Rooms seen in SkyWay's own lobbies. A context is made for the look alone; no room is joined. */
-  private async listPeerToPeerLobby(): Promise<string[]> {
+  /** Rooms seen in SkyWay's own lobbies. A context is made for the look alone; no room is joined.
+   *  Null when SkyWay gave no answer: the look failed, or ran out of time. */
+  private async listPeerToPeerLobby(): Promise<string[] | null> {
     let facade: any = null;
     let timer: any = null;
     try {
@@ -250,12 +291,13 @@ export class Network {
       const opening = facade.open(PeerContext.create(PeerContext.generateId()));
       const looking = (async () => {
         await opening;
-        return facade.isOpen ? await facade.listAllPeers() : [];
+        // An open that ends without the peer being open is SkyWay refusing, not a lobby without P2P rooms.
+        return facade.isOpen ? await facade.listAllPeers() : null;
       })();
-      return await Promise.race([looking, new Promise<string[]>(resolve => { timer = setTimeout(() => resolve([]), 10000); })]);
+      return await Promise.race([looking, new Promise<string[] | null>(resolve => { timer = setTimeout(() => resolve(null), 10000); })]);
     } catch (error) {
       Logger.warn('P2P rooms could not be listed', error);
-      return [];
+      return null;
     } finally {
       if (timer != null) clearTimeout(timer);
       // An open that is still on its way stops at its next step once the facade is closed.
@@ -305,6 +347,59 @@ export class Network {
     return true;
   }
 
+  /** SkyWay may be shut out on this line, by security software or a strict network. The P2P room being opened is
+   *  watched: if it fails, or does not open in time, a room of one's own is opened again by the server. A room that
+   *  is only being joined is carried by SkyWay for its members and cannot be entered another way, so the person is
+   *  told and brought back to the lobby. */
+  private watchP2p(connection: Connection, made: boolean) {
+    this.clearP2pWatch();
+    this.p2pWatch = { connection, made };
+    this.p2pWatchTimer = setTimeout(() => this.giveUpP2p('no-answer'), P2P_OPEN_LIMIT_MS);
+  }
+
+  private clearP2pWatch() {
+    if (this.p2pWatchTimer != null) clearTimeout(this.p2pWatchTimer);
+    this.p2pWatchTimer = null;
+    this.p2pWatch = null;
+  }
+
+  private giveUpP2p(reason: string): boolean {
+    const watch = this.p2pWatch;
+    const context = watch ? watch.connection.peerContext : null;
+    if (!watch || watch.connection !== this.connection || !context || !context.isRoom || context.isOpen) return false;
+    if (reason !== 'no-answer' && !watch.made && !watch.grace) {
+      // The server may yet say that the room is carried the other way. The error is kept back until then.
+      watch.grace = true;
+      watch.reason = reason;
+      if (this.p2pWatchTimer != null) clearTimeout(this.p2pWatchTimer);
+      this.p2pWatchTimer = setTimeout(() => this.giveUpP2p('no-answer'), P2P_CORRECTION_GRACE_MS);
+      return true;
+    }
+    this.clearP2pWatch();
+    const why = watch.reason || reason;
+    Logger.warn(`P2P could not be opened (${why}).`, context.peerId);
+    if (watch.made && this.roomTransportIsOptional) {
+      // Nobody is in the room yet, so the server may carry it.
+      this.open(context.userId, context.roomId, context.roomName, context.password, 'relay');
+      if (this.callback.onShutOut) this.callback.onShutOut(context, true, why);
+      return true;
+    }
+    this.open();
+    if (this.callback.onShutOut) this.callback.onShutOut(context, false, why);
+    return true;
+  }
+
+  private p2pLookNotBefore(): number {
+    try { return Number(localStorage.getItem(P2P_LOOK_KEY) || 0) || 0; } catch (_) { return 0; }
+  }
+
+  private rememberP2pLook(notBefore: number) {
+    try {
+      if (notBefore) localStorage.setItem(P2P_LOOK_KEY, String(notBefore));
+      else localStorage.removeItem(P2P_LOOK_KEY);
+    } catch (_) { }
+  }
+
   // A P2P room is carried by SkyWay, but found in the server's lobby.
   private openBeacon(transport: RoomTransport) {
     const peerId = this.connection && this.connection.peerContext ? this.connection.peerContext.peerId : '';
@@ -328,13 +423,17 @@ export class Network {
     if (store.setSignalingUrl) store.setSignalingUrl(this.config?.backend?.url || this.signalingUrl);
     if (store.setIceServers) store.setIceServers(this.iceServers);
 
-    store.callback.onOpen = (peerId) => { if (this.callback.onOpen) this.callback.onOpen(peerId); }
+    store.callback.onOpen = (peerId) => {
+      if (this.p2pWatch && this.p2pWatch.connection === store) this.clearP2pWatch();
+      if (this.callback.onOpen) this.callback.onOpen(peerId);
+    }
     store.callback.onClose = (peerId) => { if (this.callback.onClose) this.callback.onClose(peerId); }
     store.callback.onConnect = (peerId) => { if (this.callback.onConnect) this.callback.onConnect(peerId); }
     store.callback.onDisconnect = (peerId) => { if (this.callback.onDisconnect) this.callback.onDisconnect(peerId); }
     store.callback.onData = (peerId, data: any[]) => { if (this.callback.onData) this.callback.onData(peerId, data); }
     store.callback.onError = (peerId, errorType, errorMessage, errorObject) => {
       if (errorType === 'transport-mismatch' && this.followRoomTransport(errorObject)) return;
+      if (this.p2pWatch && this.p2pWatch.connection === store && this.giveUpP2p(errorType)) return;
       if (this.callback.onError) this.callback.onError(peerId, errorType, errorMessage, errorObject);
     }
     store.callback.onPeerUnstable = (peerId, health) => { if (this.callback.onPeerUnstable) this.callback.onPeerUnstable(peerId, health); }
