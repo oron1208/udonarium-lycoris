@@ -172,24 +172,36 @@ const only = (first, second, tolerance) => {
   // taken from the file the container is started with.
   const ssh = ['-i', path.join(root, 'VPSサーバー設定/key-2026-05-23-15-23.pem'), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', 'root@160.251.182.194'];
   const onTheServer = (route, method = 'GET', body = null) => {
-    const quote = "'\"'\"'";
     const remote = 'curl -s --max-time 10 -X ' + method + ' -H "Authorization: Bearer $(sed -n \'s/^DEV_ADMIN_TOKEN=//p\' /etc/udonarium-lily.env | tr -d \'\\r\\n\')" -H "content-type: application/json" '
-      + (body ? '-d ' + quote + JSON.stringify(body) + quote + ' ' : '') + 'http://127.0.0.1:12081' + route;
+      + (body ? '-d "$(printf %s ' + Buffer.from(JSON.stringify(body)).toString('base64') + ' | base64 -d)" ' : '') + 'http://127.0.0.1:12081' + route;
     return JSON.parse(execFileSync('ssh', ssh.concat([remote]), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   };
   const devApi = async (route, method = 'GET', body = null) => {
     if (origin) return onTheServer(route, method, body);
     return (await fetch((env ? env.origin : origin) + route, { method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json();
   };
+  // The rooms this check made itself, by their id. Other people's rooms on the same server are not counted
+  // and never removed, whoever is in them while the check runs.
+  const ownRooms = new Set();
+  const ownRoomId = shown => String(shown.room || '').slice(String(shown.room || '').lastIndexOf('/') + 1);
   const members = async () => {
     const listed = await devApi('/api/dev/peers');
-    return (listed.peers || []).filter(peer => peer.source === 'websocket' && peer.roomKey && peer.roomKey !== 'lobby');
+    const prefixes = Array.from(ownRooms, id => 'room:' + id + ':');
+    return (listed.peers || []).filter(peer => peer.source === 'websocket' && prefixes.some(prefix => String(peer.roomKey || '').startsWith(prefix)));
   };
   const ways = async () => (await members()).map(peer => peer.transport || 'relay');
   const forgetRooms = async () => {
-    const keys = Array.from(new Set((await members()).map(peer => peer.roomKey)));
-    for (const roomKey of keys) await devApi('/api/dev/delete-room', 'POST', { roomKey });
-    return keys.length;
+    const gone = [], left = [];
+    for (const id of ownRooms) {
+      const prefix = 'room:' + id + ':';
+      const keys = Array.from(new Set(((await devApi('/api/dev/rooms')).rooms || []).map(room => room.roomKey).filter(key => String(key || '').startsWith(prefix))));
+      for (const roomKey of keys) {
+        const answer = await devApi('/api/dev/delete-room', 'POST', { roomKey });
+        if (answer && answer.ok) gone.push(roomKey); else left.push({ roomKey, answer });
+      }
+      if (!keys.length) gone.push(prefix);
+    }
+    return { gone, left };
   };
   try {
     process.env.DEV_ADMIN_TOKEN = token;
@@ -224,6 +236,7 @@ const only = (first, second, tolerance) => {
     await a.js('(() => { const e = document.querySelector("room-setting input"); e.value = "動作確認"; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
     await a.click(button('room-setting', '新しいルームを作成'));
     const stateA = await shownIs(a, s => s.room.startsWith('動作確認/'));
+    ownRooms.add(ownRoomId(stateA));
     await delay(800);
     const first = await ways();
     report('a-room-made-the-default-way-is-carried-by-the-server', stateA.room.startsWith('動作確認/') && first.length === 1 && first[0] === 'relay', { room: stateA.room, ways: first });
@@ -313,6 +326,7 @@ const only = (first, second, tolerance) => {
       await a.js('(() => { const e = document.querySelector("room-setting input"); e.value = "P2P確認"; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
       await a.click(button('room-setting', '新しいルームを作成'));
       const pA = await shownIs(a, s => s.room.startsWith('P2P確認/') && s.service, 200);
+      ownRooms.add(ownRoomId(pA));
       const p2pWays = await ways();
       report('a-room-made-as-p2p-opens-over-skyway', pA.room.startsWith('P2P確認/') && pA.service && p2pWays.length === 1 && p2pWays[0] === 'p2p', { a: pA, ways: p2pWays });
       await toLobby(b);
@@ -331,7 +345,12 @@ const only = (first, second, tolerance) => {
     process.exitCode = 1;
   } finally {
     // The room that was made for the look goes again, so that the lobby is as it was.
-    try { console.log('verification rooms removed: ' + await forgetRooms()); } catch (error) { console.log('verification rooms not removed: ' + error.message); }
+    try {
+      const cleaned = await forgetRooms();
+      report('the-rooms-made-by-the-check-are-gone', cleaned.left.length === 0, cleaned);
+    } catch (error) {
+      report('the-rooms-made-by-the-check-are-gone', false, { error: error.message });
+    }
     for (const child of children) child.kill('SIGTERM');
     if (env) await env.close();
     const name = origin ? 'release-production-site' + (realSkyWay ? '-skyway' : '') : realSkyWay ? 'release-production-check-skyway' : 'release-production-check';
