@@ -145,6 +145,20 @@ export class GameCharacterComponent implements OnInit, OnDestroy, AfterViewInit,
   // 「横から見た名前ラベル」(side.v1) は卓側の画面端名前一覧のみを制御する（以前は side.v1 が両方を消していたバグを分離）。
   get showSideNameLabel(): boolean { return this._showPieceTag; }
   set isDropShadow(isDropShadow: boolean) { this.gameCharacter.isDropShadow = isDropShadow; }
+  // The two switches of the sheet's display tab. They are set here as they are there: the value is kept with the piece.
+  get hideInventory(): boolean { return this.gameCharacter.hideInventory; }
+  set hideInventory(hidden: boolean) {
+    if (this.gameCharacter.hideInventory === hidden) return;
+    this.gameCharacter.hideInventory = hidden;
+    SoundEffect.play(PresetSound.sweep);
+    EventSystem.trigger('UPDATE_INVENTORY', null);
+  }
+  get nonTalkFlag(): boolean { return this.gameCharacter.nonTalkFlag; }
+  set nonTalkFlag(silent: boolean) {
+    if (this.gameCharacter.nonTalkFlag === silent) return;
+    this.gameCharacter.nonTalkFlag = silent;
+    SoundEffect.play(PresetSound.sweep);
+  }
   get isAltitudeIndicate(): boolean { return this.gameCharacter.isAltitudeIndicate; }
   set isAltitudeIndicate(isAltitudeIndicate: boolean) { this.gameCharacter.isAltitudeIndicate = isAltitudeIndicate; }
   get visibility(): string { return this.gameCharacter.visibility || 'public'; }
@@ -584,6 +598,14 @@ export class GameCharacterComponent implements OnInit, OnDestroy, AfterViewInit,
             this.setSimpleViewForcedFull(true);
           }
         }),
+      ContextMenuSeparator,
+      // The two switches of the sheet's display tab, right where the piece is.
+      (this.hideInventory
+        ? { name: '☑ テーブルインベントリ非表示', action: () => { this.hideInventory = false; } }
+        : { name: '☐ テーブルインベントリ非表示', action: () => { this.hideInventory = true; } }),
+      (this.nonTalkFlag
+        ? { name: '☑ 発言をしない', action: () => { this.nonTalkFlag = false; } }
+        : { name: '☐ 発言をしない', action: () => { this.nonTalkFlag = true; } }),
       ContextMenuSeparator,
       { 
         name: '高度・サイズ設定', action: null, subActions: [

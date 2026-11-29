@@ -37,6 +37,34 @@ async function nameRoom(s, name) {
     '; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
 }
 
+// A point that is really on a piece on the table, found by asking the page what lies there. The floating windows go out of the way first.
+const pointOnAPiece = s => s.js('(() => {' +
+  ' const panels = Array.from(document.querySelectorAll(".draggable-panel")).filter(p => !p.matches("peer-menu") && !p.closest("peer-menu") && !p.querySelector("peer-menu"));' +
+  ' panels.forEach(p => { p.style.display = "none"; });' +
+  ' for (const host of Array.from(document.querySelectorAll("game-character"))) {' +
+  '   for (const e of [host, ...host.querySelectorAll("*")]) {' +
+  '     const r = e.getBoundingClientRect(); if (r.width < 12 || r.height < 12) continue;' +
+  '     const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);' +
+  '     if (x < 5 || y < 5 || x > innerWidth - 5 || y > innerHeight - 5) continue;' +
+  '     const hit = document.elementFromPoint(x, y);' +
+  '     if (hit && hit.closest("game-character") === host) return { x, y };' +
+  '   }' +
+  ' }' +
+  ' return null; })()');
+
+async function rightClick(s, point) {
+  await s.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await s.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'right', buttons: 2, clickCount: 1 });
+  await s.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'right', buttons: 2, clickCount: 1 });
+  await delay(600);
+}
+
+const visibleItems = 'Array.from(document.querySelectorAll("context-menu li")).filter(li => li.offsetParent !== null)';
+// A menu item by its words: whether its box is ticked, or null when there is no such item.
+const menuItem = (s, words) => s.js('(() => { const li = ' + visibleItems + '.filter(li => li.textContent.includes(' + JSON.stringify(words) + ')).pop();' +
+  ' return li ? { checked: !!(li.querySelector("input[type=checkbox]") || {}).checked } : null; })()');
+const pressItem = (s, words) => s.js('(() => { const li = ' + visibleItems + '.filter(li => li.textContent.includes(' + JSON.stringify(words) + ')).pop(); if (!li) return false; li.click(); return true; })()');
+
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   // The fixture's server says that it issues SkyWay tokens. SkyWay itself is never reached.
@@ -55,6 +83,18 @@ async function nameRoom(s, name) {
       if (!closed) break;
       await delay(400);
     }
+
+    // The two switches of a piece's sheet are in the piece's own menu, right where it is right-clicked.
+    const onPiece = await pointOnAPiece(a);
+    assert(onPiece, 'No piece on the table to click');
+    await rightClick(a, onPiece);
+    const hiddenBox = await menuItem(a, 'テーブルインベントリ非表示'), silentBox = await menuItem(a, '発言をしない');
+    report('the-menu-of-a-piece-has-the-two-switches', !!hiddenBox && hiddenBox.checked === false && !!silentBox && silentBox.checked === false, { hiddenBox, silentBox });
+    await pressItem(a, 'テーブルインベントリ非表示');
+    await rightClick(a, onPiece);
+    const ticked = await menuItem(a, 'テーブルインベントリ非表示');
+    await pressItem(a, 'テーブルインベントリ非表示');
+    report('a-switch-is-flipped-from-the-menu', !!ticked && ticked.checked === true, { ticked });
 
     const lobbyButton = button('peer-menu', 'ロビー（ルーム一覧）を表示');
     await a.wait('(' + lobbyButton + ')?.matches(":enabled")', 150);
