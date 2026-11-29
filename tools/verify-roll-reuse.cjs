@@ -1,0 +1,167 @@
+// 拡張ダイスボット: 同じ発言の中で振った出目を $1, $2 … で使い回す。Real browsers on the fixture server.
+//   LYCORIS_BUILD=<a built browser folder> node tools/verify-roll-reuse.cjs
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { fixture, delay } = require('./lib/lightweight-browser.cjs');
+
+const build = process.env.LYCORIS_BUILD || 'tmp/roll-reuse/dev/browser';
+const out = path.join(__dirname, '..', 'tmp', 'roll-reuse');
+const results = [];
+let env;
+const report = (name, ok, detail) => {
+  results.push({ name, passed: !!ok, ...(detail ? { detail } : {}) });
+  console.log((ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' ' + JSON.stringify(detail).slice(0, 700) : ''));
+  if (!ok) process.exitCode = 1;
+};
+const button = (selector, text) => '[...document.querySelectorAll("' + selector + ' button")].find(b => b.textContent.trim() === ' + JSON.stringify(text) + ')';
+
+async function click(s, expression) {
+  const wrapped = '(() => { const e = (' + expression + '); if (!e) throw Error("Missing click target");' +
+    ' e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect();' +
+    ' const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);' +
+    ' return { x: r.left + r.width / 2, y: r.top + r.height / 2, hit: e === hit || e.contains(hit) }; })()';
+  const point = await s.js(wrapped);
+  assert(point.hit, 'Click blocked: ' + expression);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await s.call('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  }
+  await delay(250);
+}
+
+// The fixture keeps every modal out of the way for tests that drive components directly. This one uses the lobby's.
+async function showModals(s) {
+  const shown = await s.js('(() => { const style = [...document.querySelectorAll("style")].find(s => s.textContent === "modal,.modal-background{display:none!important}");' +
+    ' if (style) style.textContent = ".modal-background{display:none!important}"; return !!style; })()');
+  assert(shown, 'The fixture style that hides modals was not found');
+}
+
+async function openLobby(s) {
+  await s.js('ng.applyChanges(document.querySelector("peer-menu")); true');
+  await s.wait('(' + button('peer-menu', 'ロビー（ルーム一覧）を表示') + ')?.matches(":enabled")');
+  await click(s, button('peer-menu', 'ロビー（ルーム一覧）を表示'));
+  await s.wait('!!document.querySelector("lobby")');
+}
+
+async function nameRoom(s, name) {
+  await s.wait('!!document.querySelector("room-setting input")');
+  await s.js('(() => { const e = document.querySelector("room-setting input"); e.value = ' + JSON.stringify(name) +
+    '; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
+}
+
+const listed = name => '[...document.querySelectorAll("lobby tr")].some(tr => tr.textContent.includes(' + JSON.stringify(name) + '))';
+async function joinRow(s, name) {
+  const row = '[...document.querySelectorAll("lobby tr")].find(tr => tr.textContent.includes(' + JSON.stringify(name) + ') && tr.querySelector("button"))';
+  await s.wait(row + ' !== undefined');
+  await click(s, row + '.querySelector("button")');
+}
+
+// One line of chat, said by a piece. The dice bot changes the numbers of the piece the line is about.
+const say = (s, id, text) => s.js('(() => { const cw = ng.getComponent(document.querySelector("chat-window"));' +
+  ' cw.sendChat({ text: ' + JSON.stringify(text) + ', gameSystem: null, sendFrom: ' + JSON.stringify(id) + ', sendTo: "", tachieNum: 0, messColor: "#000000" }); return true; })()');
+const numbers = (s, id) => s.js('(() => { const c = gt.characters.find(c => c.identifier === ' + JSON.stringify(id) + ');' +
+  ' return c ? { hp: c.getStatusValue("HP", "now"), mp: c.getStatusValue("MP", "now") } : null; })()');
+// What the dice bot said last, when it said anything.
+const lastWord = s => s.js('(() => { const cw = ng.getComponent(document.querySelector("chat-window"));' +
+  ' const m = cw.chatTab.chatMessages.filter(x => x.from === "System-BCDice" || x.from === "System").slice(-1)[0]; return m ? m.text : null; })()');
+const both = async (s, t, id) => ({ a: await numbers(s, id), b: await numbers(t, id) });
+const same = (x, y) => x && y && x.hp === y.hp && x.mp === y.mp;
+const moved = (s, id, was) => s.wait('(() => { const c = gt.characters.find(c => c.identifier === ' + JSON.stringify(id) + ');' +
+  ' return c.getStatusValue("HP", "now") !== ' + was.hp + ' || c.getStatusValue("MP", "now") !== ' + was.mp + '; })()', 120);
+const switchOn = async (s, t, on) => {
+  await s.js('(() => { gt.currentTable.extendedDiceBotEnabled = ' + on + '; gt.currentTable.update(); return true; })()');
+  await t.wait('gt.currentTable.extendedDiceBotEnabled === ' + on, 100);
+};
+
+(async () => {
+  fs.mkdirSync(out, { recursive: true });
+  try {
+    env = await fixture(build, 'roll-reuse', 14899, 20099);
+    const a = await env.browser('a'), b = await env.browser('b');
+    await showModals(a);
+    await showModals(b);
+    await openLobby(a);
+    await click(a, button('lobby', '新しいルームを作成する'));
+    await nameRoom(a, '出目の部屋');
+    await click(a, button('room-setting', '新しいルームを作成'));
+    await a.wait('peer.networkService.isOpen && peer.networkService.peerContext.roomName === "出目の部屋"', 200);
+    const piece = await a.js('(() => { const c = gt.characters.find(c => c.location.name === "table" && c.getStatusValue("HP", "now") !== null && c.getStatusValue("MP", "now") !== null);' +
+      ' return c ? { name: c.name, id: c.identifier } : null; })()');
+    assert(piece, 'No piece with HP and MP on the table');
+    await openLobby(b);
+    await b.wait(listed('出目の部屋'), 300);
+    await joinRow(b, '出目の部屋');
+    await b.wait('peer.networkService.isOpen && peer.networkService.peerContext.roomName === "出目の部屋" && peer.networkService.peerIds.length >= 2', 200);
+    await b.wait('!!gt.characters.find(c => c.identifier === ' + JSON.stringify(piece.id) + ')', 200);
+    await b.wait('(() => { const c = gt.characters.find(c => c.identifier === ' + JSON.stringify(piece.id) + '); return c.getStatusValue("MP", "now") !== null; })()', 100);
+
+    // 1. The switch off: $1 is nothing the dice bot knows, so the line changes nothing.
+    let before = await both(a, b, piece.id);
+    await say(a, piece.id, 'オフで :HP-1d10 :MP-$1');
+    await delay(1500);
+    const off = await both(a, b, piece.id);
+    report('with-the-switch-off-a-line-with-$1-changes-nothing', same(off.a, before.a) && same(off.b, before.b), { before, off, word: await lastWord(a) });
+
+    // 2. The switch of the table on: one roll, two numbers, the same amount, on both sides.
+    await switchOn(a, b, true);
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, 'リザレクト風 :HP-1d10 :MP-$1');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const one = await both(a, b, piece.id);
+    const lost = before.a.hp - one.a.hp;
+    report('one-roll-changes-two-numbers-by-the-same-amount',
+      1 <= lost && lost <= 10 && before.a.mp - one.a.mp === lost && one.b.hp === one.a.hp && one.b.mp === one.a.mp,
+      { lost, mp: before.a.mp - one.a.mp, one, word: await lastWord(a) });
+
+    // 3. The reused roll can be worked on, and a second roll follows it.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 :MP-($1*2) :HP-1d6');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const two = await both(a, b, piece.id);
+    const first = (before.a.mp - two.a.mp) / 2, second = (before.a.hp - two.a.hp) - first;
+    report('the-reused-roll-can-be-multiplied-and-a-second-roll-follows',
+      Number.isInteger(first) && 1 <= first && first <= 10 && 1 <= second && second <= 6 && two.b.hp === two.a.hp && two.b.mp === two.a.mp,
+      { first, second, word: await lastWord(a) });
+
+    // 4. A number that was never rolled: the line is not understood, and nothing changes, as with any line the dice bot cannot read.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 :MP-$5');
+    await delay(1500);
+    const none = await both(a, b, piece.id);
+    report('a-number-that-was-never-rolled-changes-nothing', same(none.a, before.a) && same(none.b, before.b), { none, word: await lastWord(a) });
+
+    // 5. The other member, from the other side.
+    before = await both(a, b, piece.id);
+    await say(b, piece.id, '向こうから :HP+1d10 :MP+$1');
+    await moved(b, piece.id, before.b);
+    await moved(a, piece.id, before.a);
+    await delay(700);
+    const there = await both(a, b, piece.id);
+    const gained = there.b.hp - before.b.hp;
+    report('the-other-member-can-do-the-same-and-add', 1 <= gained && gained <= 10 && there.b.mp - before.b.mp === gained && there.a.hp === there.b.hp && there.a.mp === there.b.mp,
+      { gained, word: await lastWord(b) });
+
+    // 6. Switched off again, the line is no longer understood.
+    await switchOn(a, b, false);
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, 'またオフで :HP-1d10 :MP-$1');
+    await delay(1500);
+    const again = await both(a, b, piece.id);
+    report('turned-off-the-line-is-no-longer-understood', same(again.a, before.a) && same(again.b, before.b), { again, word: await lastWord(a) });
+
+    report('no-page-exception', a.exceptions.length === 0 && b.exceptions.length === 0,
+      { a: a.exceptions.slice(0, 2).map(x => x.text), b: b.exceptions.slice(0, 2).map(x => x.text) });
+  } catch (error) {
+    report('roll-reuse-flow', false, { error: error.stack || String(error) });
+  } finally {
+    if (env) await env.close();
+    fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify(results, null, 1));
+    const failed = results.filter(r => !r.passed).length;
+    console.log(results.length - failed + ' passed, ' + failed + ' failed');
+    if (failed) process.exitCode = 1;
+  }
+})();

@@ -4,6 +4,7 @@ import { GameSystemInfo } from 'bcdice/lib/bcdice/game_system_list.json';
 import BCDiceLoader from './bcdice/bcdice-loader';
 import { ChatMessage, ChatMessageContext, ChatMessageTargetContext } from './chat-message';
 import { ChatTab } from './chat-tab';
+import { TableSelecter } from './table-selecter';
 import { SyncObject } from './core/synchronize-object/decorator';
 import { GameObject } from './core/synchronize-object/game-object';
 import { GameCharacter, AutoBuffOperation, BuffExpireTiming } from './game-character';
@@ -38,6 +39,7 @@ interface ResourceEdit {
   diceResult: string;
   command: string;
   replace: string;
+  reuseText?: string;
   isDiceRoll: boolean;
   calcAns: number;
   nowOrMax: string;
@@ -726,7 +728,7 @@ export class DiceBot extends GameObject {
     return ans;
   }
 
-  private resourceCommandToEdit(oneResourceEdit: ResourceEdit, text: string, object: GameCharacter, targeted: boolean): boolean{
+  private resourceCommandToEdit(oneResourceEdit: ResourceEdit, text: string, object: GameCharacter, targeted: boolean, rolls?: number[]): boolean{
     Logger.debug('リソース変更コマンド処理開始');
 //    Logger.debug(object.name);
     oneResourceEdit.object = object;
@@ -769,8 +771,12 @@ export class DiceBot extends GameObject {
       oneResourceEdit.replace = resourceEditResult[3];
     }else{
       let reg3: string = resourceEditResult[3].replace(/[A-CE-ZＡ-ＣＥ-Ｚ]+$/i, '');
+      // 拡張ダイスボット: $n は、そのコマがこの発言の中で n 番目に振った出目。まだ無い番号はそのまま残る。
+      const reg3Half: string = this.useRolls(StringUtil.toHalfWidth(reg3), rolls);
+      // 使った出目は、あとで結果に $1(7) のように書くために、置き換える前の形で取っておく。
+      oneResourceEdit.reuseText = reg3Half !== StringUtil.toHalfWidth(reg3) ? StringUtil.toHalfWidth(reg3) : '';
       const commandPrefix = oneResourceEdit.operator == '-' ? '-' : '';
-      oneResourceEdit.command = commandPrefix + StringUtil.toHalfWidth(reg3) + '+(1d1-1)';
+      oneResourceEdit.command = commandPrefix + reg3Half + '+(1d1-1)';
       // 操作量C()とダイスロールが必要な場合分けをしないために+(1d1-1)を付加してダイスロール命令にしている
 
       Logger.debug( reg1 + '/' + reg2 + '/' + reg3 );
@@ -782,13 +788,52 @@ export class DiceBot extends GameObject {
       }
       oneResourceEdit.option = optionCommand;
 
-      if (StringUtil.toHalfWidth(reg3).match(/\d[dD]/)) {
+      if (reg3Half.match(/\d[dD]/)) {
         oneResourceEdit.isDiceRoll = true;
       } else {
         oneResourceEdit.isDiceRoll = false;
       }
     }
     return true;
+  }
+
+  /** 拡張ダイスボットが効いているか。今見ている卓の設定に従う。分からなければ切れているものとする。 */
+  private extendedDiceBotOn(): boolean {
+    try {
+      const table = TableSelecter.instance ? TableSelecter.instance.viewTable : null;
+      return !!(table && table.extendedDiceBotEnabled);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** そのコマがこの発言の中で今までに振った出目。 */
+  private rollsFor(rolls: Map<GameCharacter, number[]>, object: GameCharacter): number[] {
+    return rolls && object ? (rolls.get(object) || []) : null;
+  }
+
+  /** ダイスを振ったコマンドの結果を、あとで $n で使えるように取っておく。符号は付けない: $n は「振れた量」で、引くか足すかはそのコマンドの記号が決める。 */
+  private keepRoll(rolls: Map<GameCharacter, number[]>, object: GameCharacter, edit: ResourceEdit) {
+    if (!rolls || !object || !edit || !edit.isDiceRoll || !edit.diceResult) return;
+    let list = rolls.get(object);
+    if (!list) { list = []; rolls.set(object, list); }
+    list.push(Math.abs(edit.calcAns));
+  }
+
+  /** $n を、この発言の中で n 番目に振った出目に置き換える。括弧を付けて、前後の式と混ざらないようにする。 */
+  private useRolls(text: string, rolls: number[], forShow: boolean = false): string {
+    if (!rolls || rolls.length < 1) return text;
+    return text.replace(/[$]([0-9]+)/g, (whole, digits) => {
+      const value = rolls[Number(digits) - 1];
+      if (value === undefined) return whole;
+      return forShow ? '$' + digits + '(' + value + ')' : '(' + value + ')';
+    });
+  }
+
+  /** 結果の一文に、使った出目を $1(7) のように書く。 */
+  private showRolls(edit: ResourceEdit, rolls: number[]) {
+    // 引くときは結果の前後に符号が要る。振った出目のときは出目自身が '-5' の形で来るので、ここで揃える。
+    if (edit.reuseText) edit.diceResult = (edit.operator === '-' ? '-' : '') + this.useRolls(edit.reuseText, rolls, true);
   }
 
   defaultResourceEdit(): ResourceEdit{
@@ -800,6 +845,7 @@ export class DiceBot extends GameObject {
       replace: '',
       isDiceRoll: false,
       calcAns: 0,
+      reuseText: '',
       nowOrMax: 'now',
       option : null,
       object : null,
@@ -814,6 +860,9 @@ export class DiceBot extends GameObject {
     const allEditList: ResourceEdit[] = [];
     const gameSystem = await DiceBot.loadGameSystemAsync(originalMessage.tags ? originalMessage.tags[0] : '');
 
+    // 拡張ダイスボットが効いている卓では、同じ発言の中で振った出目を $1, $2 … で使い回せる。数えるのはコマごと。
+    const rolls: Map<GameCharacter, number[]> = this.extendedDiceBotOn() ? new Map() : null;
+
     let targetObjects: GameCharacter[] = [];
     Logger.debug('resourceEditProcess');
     for ( const res of resourceByCharacter ){
@@ -823,7 +872,7 @@ export class DiceBot extends GameObject {
       if (targeted) {
         let object = res.object;
         let oneResourceEdit: ResourceEdit = this.defaultResourceEdit();
-        if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, object, targeted) )return;
+        if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, object, targeted, this.rollsFor(rolls, object)) )return;
         if (oneResourceEdit.operator != '>') {
           // ダイスロール及び四則演算
           try {
@@ -837,6 +886,8 @@ export class DiceBot extends GameObject {
             Logger.error(e);
           }
         }
+        this.showRolls(oneResourceEdit, this.rollsFor(rolls, object));
+        this.keepRoll(rolls, object, oneResourceEdit);
         allEditList.push( oneResourceEdit);
       }else{
         if( sendFromObject == null) {
@@ -846,7 +897,7 @@ export class DiceBot extends GameObject {
         }else{
           obj = sendFromObject;
           let oneResourceEdit: ResourceEdit = this.defaultResourceEdit();
-          if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, obj, targeted) )return;
+          if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, obj, targeted, this.rollsFor(rolls, obj)) )return;
           if (oneResourceEdit.operator != '>') {
             // ダイスロール及び四則演算
             try {
@@ -860,6 +911,8 @@ export class DiceBot extends GameObject {
               Logger.error(e);
             }
           }
+          this.showRolls(oneResourceEdit, this.rollsFor(rolls, obj));
+          this.keepRoll(rolls, obj, oneResourceEdit);
           allEditList.push( oneResourceEdit);
         }
       }
