@@ -88,7 +88,9 @@ async function rightClick(s, point) {
   await delay(600);
 }
 
-const visibleItems = 'Array.from(document.querySelectorAll("context-menu li")).filter(li => li.offsetParent !== null)';
+// The items of the menu that is open now: the last one in the page. An older one may still be fading out.
+const visibleItems = '(() => { const menus = Array.from(document.querySelectorAll("context-menu")).filter(m => m.offsetParent !== null);' +
+  ' return menus.length ? Array.from(menus.pop().querySelectorAll("li")).filter(li => li.offsetParent !== null) : []; })()';
 // A menu item by its words: whether its box is ticked.
 const item = (s, words) => s.js('(() => { const li = ' + visibleItems + '.filter(li => li.textContent.includes(' + JSON.stringify(words) + ')).pop();' +
   ' return li ? { checked: !!(li.querySelector("input[type=checkbox]") || {}).checked } : null; })()');
@@ -199,6 +201,58 @@ const reaches = async (s, id, what, value) => s.wait('(() => { const c = gt.char
     const afterSheet = await item(a, 'テーブルインベントリ非表示');
     const sheetSide = { a: await switches(a, piece.id) };
     report('the-sheet-and-the-menu-say-the-same', sheetBoxes.hidden === true && !!afterSheet && afterSheet.checked === false && sheetSide.a.hidden === false, { sheetBoxes, afterSheet, sheetSide });
+
+    // 7. Selected together, switched together.
+    const others = await a.js('gt.characters.filter(c => c.identifier !== ' + JSON.stringify(piece.id) + ' && c.location.name === "table").map(c => c.identifier)');
+    const chosen = [piece.id, ...others.slice(0, 2)];
+    assert(chosen.length === 3, 'Not enough pieces on the table for a batch');
+    // The menu of the step before is closed first.
+    await a.js('(() => { for (const h of document.querySelectorAll("game-character")) { const c = ng.getComponent(h); if (c && c.contextMenuService) { c.contextMenuService.close(); break; } } return true; })()');
+    await delay(500);
+    // Nothing is focused, so that the press on the table is not taken as a click away from a selection.
+    const focused = await a.js('(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();' +
+      ' gt.selectedCharacterIds = new Set(' + JSON.stringify(chosen) + '); return document.activeElement.tagName + " selected " + gt.selectedCharacterIds.size; })()');
+    await rightClick(a, point);
+    // The menu of several has no memo of its own to edit; the menu of one piece has.
+    const batchMenu = await a.js(visibleItems + '.some(li => li.textContent.includes("コピーを作る")) && !' + visibleItems + '.some(li => li.textContent.includes("メモを編集"))');
+    const batchHidden = await item(a, 'テーブルインベントリ非表示'), batchSilent = await item(a, '発言をしない');
+    if (!batchMenu) {
+      console.log('info: the menu that opened: ' + JSON.stringify(await a.js(visibleItems + '.map(li => li.textContent.trim())')) + ' focus: ' + focused);
+      console.log('info: why: ' + JSON.stringify(await a.js('(() => {' +
+        ' const host = Array.from(document.querySelectorAll("game-character")).find(h => ng.getComponent(h).gameCharacter.identifier === ' + JSON.stringify(piece.id) + ');' +
+        ' const c = ng.getComponent(host);' +
+        ' return { selectedNow: gt.selectedCharacterIds.size, batch: c.getSelectedCharactersForBatch().length, ids: Array.from(gt.selectedCharacterIds),' +
+        '   pieces: ' + JSON.stringify(chosen) + '.map(id => { const o = gt.characters.find(x => x.identifier === id); return [id, o ? o.location.name : "missing", o ? Object.getPrototypeOf(o) === Object.getPrototypeOf(c.gameCharacter) : null]; }) }; })()')));
+    }
+    report('the-menu-of-selected-pieces-has-the-two-switches-off',
+      batchMenu && !!batchHidden && batchHidden.checked === false && !!batchSilent && batchSilent.checked === false, { chosen, batchMenu, batchHidden, batchSilent });
+    await press(a, 'テーブルインベントリ非表示');
+    for (const id of chosen) { await reaches(a, id, 'hideInventory', true); await reaches(b, id, 'hideInventory', true); }
+    report('one-press-hides-the-inventory-of-every-selected-piece-on-both-sides', true, { pieces: chosen.length });
+    await rightClick(a, point);
+    const batchTicked = await item(a, 'テーブルインベントリ非表示');
+    await press(a, '発言をしない');
+    for (const id of chosen) { await reaches(a, id, 'nonTalkFlag', true); await reaches(b, id, 'nonTalkFlag', true); }
+    report('one-press-silences-every-selected-piece', !!batchTicked && batchTicked.checked === true, { batchTicked, pieces: chosen.length });
+    // One of them turned back on its own: the batch reads as off, and one press turns them all on again.
+    await a.js('gt.characters.find(c => c.identifier === ' + JSON.stringify(chosen[2]) + ').hideInventory = false; true');
+    await reaches(b, chosen[2], 'hideInventory', false);
+    await rightClick(a, point);
+    const mixed = await item(a, 'テーブルインベントリ非表示');
+    await press(a, 'テーブルインベントリ非表示');
+    for (const id of chosen) { await reaches(a, id, 'hideInventory', true); await reaches(b, id, 'hideInventory', true); }
+    report('a-mixed-selection-reads-as-off-and-one-press-turns-it-all-on', !!mixed && mixed.checked === false, { mixed });
+    // And all back.
+    await rightClick(a, point);
+    await press(a, 'テーブルインベントリ非表示');
+    await rightClick(a, point);
+    await press(a, '発言をしない');
+    for (const id of chosen) {
+      await reaches(a, id, 'hideInventory', false); await reaches(b, id, 'hideInventory', false);
+      await reaches(a, id, 'nonTalkFlag', false); await reaches(b, id, 'nonTalkFlag', false);
+    }
+    await a.js('gt.selectedCharacterIds = new Set(); true');
+    report('one-press-turns-every-selected-piece-back', true, { pieces: chosen.length });
 
     report('no-page-exception', a.exceptions.length === 0 && b.exceptions.length === 0,
       { a: a.exceptions.slice(0, 2).map(x => x.text), b: b.exceptions.slice(0, 2).map(x => x.text) });

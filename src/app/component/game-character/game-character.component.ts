@@ -833,6 +833,8 @@ export class GameCharacterComponent implements OnInit, OnDestroy, AfterViewInit,
     const allLocked = characters.every(character => !!character.isLock);
     const allAltitudeIndicate = characters.every(character => !!character.isAltitudeIndicate);
     const allDropShadow = characters.every(character => !!character.isDropShadow);
+    const allHideInventory = characters.every(character => !!character.hideInventory);
+    const allNonTalk = characters.every(character => !!character.nonTalkFlag);
     const altitudeHandle = this.createBatchAltitudeHandle(characters);
     const sizeHandle = this.createBatchSizeHandle(characters);
 
@@ -909,6 +911,32 @@ export class GameCharacterComponent implements OnInit, OnDestroy, AfterViewInit,
         } : {
           name: '☐ PL詳細を隠す', action: () => {
             for (const character of characters) character.secretDetails = true;
+            this.updateBatchCharacters(characters, PresetSound.sweep);
+          }
+        }),
+      // The two switches of the sheet's display tab, for every selected piece at once. All on reads as on;
+      // anything else reads as off, and one press turns them all the other way, as with the other switches here.
+      (allHideInventory
+        ? {
+          name: '☑ テーブルインベントリ非表示', action: () => {
+            for (const character of characters) character.hideInventory = false;
+            this.updateBatchCharacters(characters, PresetSound.sweep);
+          }
+        } : {
+          name: '☐ テーブルインベントリ非表示', action: () => {
+            for (const character of characters) character.hideInventory = true;
+            this.updateBatchCharacters(characters, PresetSound.sweep);
+          }
+        }),
+      (allNonTalk
+        ? {
+          name: '☑ 発言をしない', action: () => {
+            for (const character of characters) character.nonTalkFlag = false;
+            this.updateBatchCharacters(characters, PresetSound.sweep);
+          }
+        } : {
+          name: '☐ 発言をしない', action: () => {
+            for (const character of characters) character.nonTalkFlag = true;
             this.updateBatchCharacters(characters, PresetSound.sweep);
           }
         }),
