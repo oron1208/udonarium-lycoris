@@ -151,6 +151,64 @@ const switchOn = async (s, t, on) => {
       1 <= openFirst && openFirst <= 10 && 2 <= openSecond && openSecond <= 12 && open.b.hp === open.a.hp && open.b.mp === open.a.mp,
       { openFirst, openSecond, word: await lastWord(a) });
 
+    // 3d. The same with spaces around the +: the line is not cut there. HP moves by -1d10 + 2d6 (the sign of the command is on the first
+    //     term only, as without the spaces) and MP by twice the 2d6: the two groups are counted, $2 is the 2d6.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 + 2d6 :MP-($2*2)');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const spaced = await both(a, b, piece.id);
+    const spacedSecond = (before.a.mp - spaced.a.mp) / 2, spacedFirst = spacedSecond - (spaced.a.hp - before.a.hp);
+    report('a-space-around-the-plus-does-not-cut-the-command',
+      Number.isInteger(spacedSecond) && 1 <= spacedFirst && spacedFirst <= 10 && 2 <= spacedSecond && spacedSecond <= 12 &&
+        spaced.b.hp === spaced.a.hp && spaced.b.mp === spaced.a.mp,
+      { spacedFirst, spacedSecond, word: await lastWord(a) });
+
+    // 3e. A word after an operator is still left out, as before: :HP-1d10 - コボルト is the command :HP-1d10.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 - コボルト :MP-$1');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const worded = await both(a, b, piece.id);
+    const wordedLost = before.a.hp - worded.a.hp, wordedMp = before.a.mp - worded.a.mp;
+    report('a-word-after-an-operator-is-still-left-out',
+      1 <= wordedLost && wordedLost <= 10 && wordedMp === wordedLost && worded.b.hp === worded.a.hp && worded.b.mp === worded.a.mp,
+      { wordedLost, wordedMp, word: await lastWord(a) });
+
+    // 3f. Words at the end are left out as before: the line with them moves the numbers exactly like 3d.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 + 2d6 くらえ！ :MP-($2*2)');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const tailed = await both(a, b, piece.id);
+    const tailedSecond = (before.a.mp - tailed.a.mp) / 2, tailedFirst = tailedSecond - (tailed.a.hp - before.a.hp);
+    report('words-at-the-end-of-a-command-are-still-left-out',
+      Number.isInteger(tailedSecond) && 1 <= tailedFirst && tailedFirst <= 10 && 2 <= tailedSecond && tailedSecond <= 12 &&
+        tailed.b.hp === tailed.a.hp && tailed.b.mp === tailed.a.mp,
+      { tailedFirst, tailedSecond, word: await lastWord(a) });
+
+    // 3g. A word that starts with an operator and a digit is not glued: :HP-1d10 -5点の毒 is the command :HP-1d10.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 -5点の毒 :MP-$1');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const poison = await both(a, b, piece.id);
+    const poisonLost = before.a.hp - poison.a.hp, poisonMp = before.a.mp - poison.a.mp;
+    report('a-word-that-starts-with-an-operator-and-a-digit-is-not-glued',
+      1 <= poisonLost && poisonLost <= 10 && poisonMp === poisonLost && poison.b.hp === poison.a.hp && poison.b.mp === poison.a.mp,
+      { poisonLost, poisonMp, word: await lastWord(a) });
+
+    // 3h. A roll with words after it is a roll, as it always was: nothing of the line is cut or glued.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, '1d100 会心の一撃！くらえ！');
+    await delay(1500);
+    const rolled = await lastWord(a), afterRoll = await both(a, b, piece.id);
+    report('a-roll-with-words-after-it-still-rolls', !!rolled && /1d100/i.test(rolled) && /(＞|→)\s*\d+/.test(rolled) && same(afterRoll.a, before.a), { word: rolled });
+
     // 4. A number that was never rolled: the line is not understood, and nothing changes, as with any line the dice bot cannot read.
     before = await both(a, b, piece.id);
     await say(a, piece.id, ':HP-1d10 :MP-$5');

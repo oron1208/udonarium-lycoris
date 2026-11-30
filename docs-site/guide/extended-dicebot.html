@@ -264,7 +264,7 @@
           <li><span class="guide-feature-icon">🔢</span>ダイスを振らないコマンドは数に入りません。「:HP-1d10 :MP+3 :HP-1d6」では、1d6 は $2 です。</li>
           <li><span class="guide-feature-icon">🎲</span>1つのコマンドにダイスのかたまりが2つ以上あるときは、かたまりごとに数えます。「:HP-(1d10+2d6) :MP-$2」では、$1 が 1d10 の出目、$2 が 2d6 の合計です。</li>
           <li><span class="guide-feature-icon">🎯</span>t: で何体も対象にしたときは、コマごとに数えます。</li>
-          <li><span class="guide-feature-icon">✏️</span>コマンドの中にスペースを入れないでください。行はスペースで区切られるので、「:HP-1d10 + 2d6」は「:HP-1d10」と、読まれない「+」「2d6」に分かれます。</li>
+          <li><span class="guide-feature-icon">✏️</span>「+」や「-」の前後にスペースを入れても大丈夫です。「:HP-1d10 + 2d6」は「:HP-1d10+2d6」と同じです。コマンドとコマンドの間はスペースで区切ります。符号は最初のダイスだけにかかるので、「:HP-1d10+2d6」は HP が 1d10 だけ減って 2d6 だけ増えます。両方減らすときは「:HP-(1d10+2d6)」としてください。</li>
           <li><span class="guide-feature-icon">🚫</span>振っていない番号（$5 など）の行や、拡張ダイスボットがOFFの卓では、その行は読めないものとして何も変えません。</li>
         </ul>
 

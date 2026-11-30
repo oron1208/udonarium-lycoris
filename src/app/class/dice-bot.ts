@@ -651,6 +651,8 @@ export class DiceBot extends GameObject {
       let text7 = text6.replace(/([&＆])/gi, '&');
 
       let splitText = text7.split(/\s/);
+      // 拡張ダイスボット: 演算の前後のスペースでは切らない。「:HP-1d10 + 2d6」は「:HP-1d10+2d6」の一つのコマンドにする。
+      splitText = this.joinSpacedOperations(splitText);
 
       let resourceCommand: string[] = [];
       let buffCommand: string[] = [];
@@ -796,6 +798,31 @@ export class DiceBot extends GameObject {
       }
     }
     return true;
+  }
+
+  /** 「:HP-1d10 + 2d6」を「:HP-1d10+2d6」にする。演算子(+ -)と、その直後の数字・括弧・$n だけを前のコマンドに繋ぐ。
+   *  演算の直後がそれ以外（「:HP-10 - コボルト」のような言葉）のときは、今まで通り読まないまま。Godot版の JoinSpacedOperations と同じ規則。 */
+  private joinSpacedOperations(pieces: string[]): string[] {
+    const joined: string[] = [];
+    const isCommand = (text: string) => /^t?:/.test(text);
+    // 繋ぐのは式の形をした断片だけ（数字・文字・演算子・括弧・ピリオド）。「-5点の毒」のような言葉は繋がない。
+    const isOperand = (text: string) => /^[\d($][\w+\-*/().]*$/.test(text);
+    const isOperator = (text: string) => text === '+' || text === '-';
+    for (let n = 0; n < pieces.length; n++) {
+      const piece = pieces[n];
+      if (!piece) continue;
+      const last = joined[joined.length - 1];
+      if (last && isCommand(last)) {
+        let next = n + 1;
+        while (next < pieces.length && !pieces[next]) next++;
+        const after = pieces[next] || '';
+        if (piece.length > 1 && isOperator(piece[0]) && isOperand(piece.slice(1))) { joined[joined.length - 1] = last + piece; continue; }
+        if (isOperator(piece) && isOperand(after)) { joined[joined.length - 1] = last + piece + after; n = next; continue; }
+        if (/[+-]$/.test(last) && isOperand(piece)) { joined[joined.length - 1] = last + piece; continue; }
+      }
+      joined.push(piece);
+    }
+    return joined;
   }
 
   /** 拡張ダイスボットが効いているか。今見ている卓の設定に従う。分からなければ切れているものとする。 */
