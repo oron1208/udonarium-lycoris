@@ -127,6 +127,30 @@ const switchOn = async (s, t, on) => {
       Number.isInteger(first) && 1 <= first && first <= 10 && 1 <= second && second <= 6 && two.b.hp === two.a.hp && two.b.mp === two.a.mp,
       { first, second, word: await lastWord(a) });
 
+    // 3b. Dice groups in one command count one by one: -(1d10+2d6) rolls $1 and $2.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-(1d10+2d6) :MP-$2');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const groups = await both(a, b, piece.id);
+    const lostAll = before.a.hp - groups.a.hp, lostSecond = before.a.mp - groups.a.mp, lostFirst = lostAll - lostSecond;
+    report('each-group-of-dice-in-one-command-has-its-own-number',
+      1 <= lostFirst && lostFirst <= 10 && 2 <= lostSecond && lostSecond <= 12 && groups.b.hp === groups.a.hp && groups.b.mp === groups.a.mp,
+      { lostFirst, lostSecond, word: await lastWord(a) });
+
+    // 3c. The same without the parentheses: 1d10-2d6 rolls $1 and $2.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10-2d6 :MP-$2');
+    await moved(a, piece.id, before.a);
+    await moved(b, piece.id, before.b);
+    await delay(700);
+    const open = await both(a, b, piece.id);
+    const openAll = before.a.hp - open.a.hp, openSecond = before.a.mp - open.a.mp, openFirst = openAll - openSecond;
+    report('two-groups-without-parentheses-count-one-by-one',
+      1 <= openFirst && openFirst <= 10 && 2 <= openSecond && openSecond <= 12 && open.b.hp === open.a.hp && open.b.mp === open.a.mp,
+      { openFirst, openSecond, word: await lastWord(a) });
+
     // 4. A number that was never rolled: the line is not understood, and nothing changes, as with any line the dice bot cannot read.
     before = await both(a, b, piece.id);
     await say(a, piece.id, ':HP-1d10 :MP-$5');

@@ -232,7 +232,7 @@
 
         <p style="color: var(--text-dim); line-height: 1.8; margin-bottom: 16px;">
           リソース操作（<code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">:HP-1d10</code> など）で、<strong style="color: var(--text);">同じ発言の中で振った出目</strong>を <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$1</code>, <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$2</code>… で使い回せます。<br>
-          <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$n</code> は「そのコマがこの発言の中で n 番目に振った量」です。
+          <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$n</code> は「そのコマがこの発言の中で n 番目に振ったダイスのかたまりの出目」です。
         </p>
 
         <div class="example-flow">
@@ -251,10 +251,20 @@
           <div class="example-flow-output">侵蝕率:20+4[4]＞24　HP:0+$1(4)*2＞8</div>
         </div>
 
+        <div class="example-flow">
+          <div class="example-flow-label">入力</div>
+          <div class="example-flow-input">:HP-(1d10+2d6) :MP-$2</div>
+          <div class="example-flow-arrow">→</div>
+          <div class="example-flow-label">結果</div>
+          <div class="example-flow-output">HP:200-(4[4]+7[2,5])＞189　MP:100-$2(7)＞93</div>
+        </div>
+
         <ul class="guide-feature-list" style="margin-top: 16px;">
           <li><span class="guide-feature-icon">➕</span>引くか足すかは、そのコマンドの + と - が決めます。$n 自体は符号のない量です。</li>
           <li><span class="guide-feature-icon">🔢</span>ダイスを振らないコマンドは数に入りません。「:HP-1d10 :MP+3 :HP-1d6」では、1d6 は $2 です。</li>
+          <li><span class="guide-feature-icon">🎲</span>1つのコマンドにダイスのかたまりが2つ以上あるときは、かたまりごとに数えます。「:HP-(1d10+2d6) :MP-$2」では、$1 が 1d10 の出目、$2 が 2d6 の合計です。</li>
           <li><span class="guide-feature-icon">🎯</span>t: で何体も対象にしたときは、コマごとに数えます。</li>
+          <li><span class="guide-feature-icon">✏️</span>コマンドの中にスペースを入れないでください。行はスペースで区切られるので、「:HP-1d10 + 2d6」は「:HP-1d10」と、読まれない「+」「2d6」に分かれます。</li>
           <li><span class="guide-feature-icon">🚫</span>振っていない番号（$5 など）の行や、拡張ダイスボットがOFFの卓では、その行は読めないものとして何も変えません。</li>
         </ul>
 

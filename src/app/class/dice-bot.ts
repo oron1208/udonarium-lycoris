@@ -40,6 +40,7 @@ interface ResourceEdit {
   command: string;
   replace: string;
   reuseText?: string;
+  groups?: number[];
   isDiceRoll: boolean;
   calcAns: number;
   nowOrMax: string;
@@ -812,12 +813,25 @@ export class DiceBot extends GameObject {
     return rolls && object ? (rolls.get(object) || []) : null;
   }
 
-  /** ダイスを振ったコマンドの結果を、あとで $n で使えるように取っておく。符号は付けない: $n は「振れた量」で、引くか足すかはそのコマンドの記号が決める。 */
+  /** そのコマンドが振ったダイスのかたまり（1d10、2d6 など）ごとの出目。結果の文字列は「8[8]+7[2,5]+1[1]-1」のように
+   *  「かたまりの合計[中身]」と並ぶので、[ の直前の数を読む（k3[6,4,3] のように文字の後ろの [ は数えない）。
+   *  ロールにするために足した 1d1（最後の 1[1]）は除く。 */
+  private rolledGroups(result: string, amount: number): number[] {
+    const groups: number[] = [];
+    const details = result.split(' ＞ ');
+    const pieces = /(?<![A-Za-z0-9])(\d+)\[/g;
+    let match;
+    while ((match = pieces.exec(details.length >= 2 ? details[details.length - 2] : ''))) groups.push(Number(match[1]));
+    if (groups.length > 1) groups.pop();
+    return groups.length ? groups : [Math.abs(amount)];
+  }
+
+  /** ダイスを振ったコマンドのかたまりを、あとで $1, $2 … で使えるように取っておく。符号は付けない: $n は「振れた量」で、引くか足すかはそのコマンドの記号が決める。 */
   private keepRoll(rolls: Map<GameCharacter, number[]>, object: GameCharacter, edit: ResourceEdit) {
     if (!rolls || !object || !edit || !edit.isDiceRoll || !edit.diceResult) return;
     let list = rolls.get(object);
     if (!list) { list = []; rolls.set(object, list); }
-    list.push(Math.abs(edit.calcAns));
+    for (const value of edit.groups || []) list.push(value);
   }
 
   /** $n を、この発言の中で n 番目に振った出目に置き換える。括弧を付けて、前後の式と混ざらないようにする。 */
@@ -860,7 +874,7 @@ export class DiceBot extends GameObject {
     const allEditList: ResourceEdit[] = [];
     const gameSystem = await DiceBot.loadGameSystemAsync(originalMessage.tags ? originalMessage.tags[0] : '');
 
-    // 拡張ダイスボットが効いている卓では、同じ発言の中で振った出目を $1, $2 … で使い回せる。数えるのはコマごと。
+    // 拡張ダイスボットが効いている卓では、同じ発言の中で振った出目を $1, $2 … で使い回せる。数えるのはダイスのかたまりごと（1d10+2d6 は2つ）。
     const rolls: Map<GameCharacter, number[]> = this.extendedDiceBotOn() ? new Map() : null;
 
     let targetObjects: GameCharacter[] = [];
@@ -882,6 +896,7 @@ export class DiceBot extends GameObject {
             oneResourceEdit.diceResult = splitResult[splitResult.length - 2].replace(/\+\(1\[1\]\-1\)$/, '');
             const resultMatch = rollResult.result.match(/([-+]?\d+)$/); // 計算結果だけ格納
             oneResourceEdit.calcAns = parseInt(resultMatch[1], 10);
+            oneResourceEdit.groups = this.rolledGroups(rollResult.result, oneResourceEdit.calcAns);
           } catch (e) {
             Logger.error(e);
           }
@@ -907,6 +922,7 @@ export class DiceBot extends GameObject {
               oneResourceEdit.diceResult = splitResult[splitResult.length - 2].replace(/\+\(1\[1\]\-1\)$/, '');
               const resultMatch = rollResult.result.match(/([-+]?\d+)$/); // 計算結果だけ格納
               oneResourceEdit.calcAns = parseInt(resultMatch[1], 10);
+              oneResourceEdit.groups = this.rolledGroups(rollResult.result, oneResourceEdit.calcAns);
             } catch (e) {
               Logger.error(e);
             }
