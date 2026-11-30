@@ -251,6 +251,13 @@ SKYWAY_SECRET_KEY=ここにシークレットキー</pre>
       <h4>Step 4：通信モードの確認</h4>
       <p>キーを設定するだけで、<code>mode:</code> が <code>websocket-relay</code> のままでも、部屋を作るときに「通信方式」でP2Pが選べるようになります。<b>すべての部屋をP2P方式にしたい場合</b>は、<code>dist/udonarium-lycoris/assets/config.yaml</code> の <code>mode:</code> を <code>skyway2023</code> にします（現在ダウンロードできるZIP v2.3 は初期状態がそうなっています）。</p>
 
+      <div class="callout callout-info">
+        <div class="callout-icon">🛡️</div>
+        <div class="callout-body">
+          <p><b>SkyWayに繋がらない参加者がいても大丈夫</b>（2026-11-30から）。セキュリティソフトやネットワークの制限でSkyWayに繋げない人も、ロビーとサーバー通信の部屋をそのまま使えます。ロビーはP2P部屋の検索をあきらめて待たなくなり、P2Pを選んで作った自分の部屋はサーバー通信で開き直します。既存のP2P部屋には入れないため、そのときは部屋をサーバー通信で作り直してもらうように案内されます。</p>
+        </div>
+      </div>
+
       <h4>Step 5：動作確認</h4>
       <p>サーバーを起動し、次のコマンドでトークンが発行されれば成功です。</p>
       <pre class="guide-code">curl -k -X POST https://localhost:12081/v1/skyway2023/token \
