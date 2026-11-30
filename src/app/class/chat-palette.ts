@@ -294,11 +294,15 @@ export class ChatPalette extends ObjectNode {
 
     // 拡張ダイスボット: (数式) を計算して置換
     // 例: AR+(1-5) → AR-4, 2d6+(3*2) → 2d6+6。
-    // 英字直後の括弧（k(式) 等のBCDiceコマンド構文）を含むメッセージは、括弧内の
-    // 計算・丸めがゲームシステム依存で、こちらの浮動小数点前置換は値を壊す
-    // （例: SW2.5の floor(16/6)*3=6 が 8.0 になる）。置換せず丸ごとBCDiceに委譲する。
-    // 全角括弧・全角英字もBCDiceが正規化するため同様に委譲扱いとする。
-    if (enableExtendedDiceBot && !/[a-zA-Zａ-ｚＡ-Ｚ][(（]/.test(evaluate)) {
+    // 英字直後の括弧（k(式) 等のBCDiceコマンド構文）と、その中身は、計算・丸めがゲームシステム依存で、
+    // こちらの浮動小数点前置換は値を壊す（例: SW2.5の floor(16/6)*3=6 が 8.0 になる）。その部分は取り出して
+    // 置き、BCDiceに委譲する。全角括弧・全角英字も同じ。ほかの括弧は、今まで通り先に計算する。
+    if (enableExtendedDiceBot) {
+      const keptCommands: string[] = [];
+      evaluate = this.keepCommandBrackets(evaluate, text => {
+        keptCommands.push(text);
+        return '\uE100' + (keptCommands.length - 1) + '\uE101';
+      });
       let prev = '';
       while (prev !== evaluate) {
         prev = evaluate;
@@ -324,6 +328,7 @@ export class ChatPalette extends ObjectNode {
           return match;
         });
       }
+      for (let i = 0; i < keptCommands.length; i++) evaluate = evaluate.split('\uE100' + i + '\uE101').join(keptCommands[i]);
     }
 
     // 外側の保護文字列が内側を参照するので、登録の逆順に復元する。
@@ -331,6 +336,29 @@ export class ChatPalette extends ObjectNode {
       evaluate = evaluate.split(marker + i + '\uE001').join(protectedTexts[i]);
     }
     return evaluate;
+  }
+
+  /** 英字の直後の括弧(K(21+5) など、BCDiceのコマンドの一部)を、中身ごと取り出して印に替える。閉じ括弧が無いものはそのまま残す。 */
+  private keepCommandBrackets(text: string, keep: (part: string) => string): string {
+    let out = '';
+    for (let i = 0; i < text.length;) {
+      const open = text[i + 1];
+      if (/[a-zA-Zａ-ｚＡ-Ｚ]/.test(text[i]) && (open === '(' || open === '（')) {
+        const close = open === '(' ? ')' : '）';
+        let depth = 0, end = -1;
+        for (let j = i + 1; j < text.length; j++) {
+          if (text[j] === open) depth++;
+          else if (text[j] === close) { depth--; if (depth === 0) { end = j; break; } }
+        }
+        if (end < 0) { out += text.slice(i); break; }
+        out += keep(text.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      out += text[i];
+      i++;
+    }
+    return out;
   }
 
   private parse(paletteSource: string) {
