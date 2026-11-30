@@ -168,7 +168,8 @@
         <div class="callout-body">
           <p><b>📥 セルフホストパッケージのダウンロード</b><br>
           <a href="../downloads/udonarium-lycoris-v2.3-selfhost.zip" download>udonarium-lycoris-v2.3-selfhost.zip</a>（約12MB）<br>
-          内容：ブラウザアプリ（dist）・サーバー本体・Dockerfile・導入手順書（SETUP.md）</p>
+          内容：ブラウザアプリ（dist）・サーバー本体・Dockerfile・導入手順書（SETUP.md）<br>
+          <b>2026-11-30 に作り直しました。</b>公開サーバーと同じファイル一式で、最初からサーバー通信（websocket-relay）で動きます。11-10 以前のZIPを使っている方は、新しいZIPを同じ場所に展開して更新してください（<code>data/</code> は残します）。</p>
         </div>
       </div>
 
@@ -177,15 +178,15 @@
 
       <h4>手順1：展開と依存のインストール</h4>
       <p>ZIPを展開し、そのフォルダでターミナル（WindowsならPowerShell）を開いて実行します。</p>
-      <pre class="guide-code">npm install --omit=dev --no-save lzbase62@^2.0.0 archiver@^5.3.0
+      <pre class="guide-code">npm install --omit=dev --no-save lzbase62@^2.0.0 archiver@^5.3.0 msgpack-lite@0.1.26
 cd signaling-server
 npm ci --omit=dev
 cd ..</pre>
 
-      <h4>手順2：通信モードを relay にする</h4>
-      <p><code>dist/udonarium-lycoris/assets/config.yaml</code> をテキストエディタで開き、<code>mode:</code> の行を書き換えます。現在ダウンロードできるZIP（v2.3）は初期状態が <code>skyway2023</code> です。公開サーバーと同じサーバー通信を使うには、次のようにします。</p>
+      <h4>手順2：通信モードの確認</h4>
+      <p><code>dist/udonarium-lycoris/assets/config.yaml</code> の <code>mode:</code> は、2026-11-30 に作り直したZIP（v2.3）では最初から <code>websocket-relay</code>（サーバー通信）です。公開サーバーと同じ設定なので、書き換えは不要です。11-10 以前のZIPから更新する方は、次のように書き換えてください。</p>
       <pre class="guide-code">backend:
-  mode: websocket-relay   # skyway2023 → websocket-relay に変更</pre>
+  mode: websocket-relay   # 旧ZIPでは skyway2023 → websocket-relay に変更</pre>
 
       <h4>手順3：起動</h4>
       <pre class="guide-code">node unified-server.js</pre>
@@ -249,7 +250,7 @@ SKYWAY_SECRET_KEY=ここにシークレットキー</pre>
       <p class="guide-note">このキーはサーバーだけが使います。リコリスのサーバーは、このキーでプレイヤー1人1人に「入室許可証（トークン）」を発行する仕組みです。だからこそ「SkyWayの認証トークンを発行するサーバが必要」というエラー表示になるのです。</p>
 
       <h4>Step 4：通信モードの確認</h4>
-      <p>キーを設定するだけで、<code>mode:</code> が <code>websocket-relay</code> のままでも、部屋を作るときに「通信方式」でP2Pが選べるようになります。<b>すべての部屋をP2P方式にしたい場合</b>は、<code>dist/udonarium-lycoris/assets/config.yaml</code> の <code>mode:</code> を <code>skyway2023</code> にします（現在ダウンロードできるZIP v2.3 は初期状態がそうなっています）。</p>
+      <p>キーを設定するだけで、<code>mode:</code> が <code>websocket-relay</code> のままでも、部屋を作るときに「通信方式」でP2Pが選べるようになります。<b>すべての部屋をP2P方式にしたい場合</b>は、<code>dist/udonarium-lycoris/assets/config.yaml</code> の <code>mode:</code> を <code>skyway2023</code> にします（ZIPの初期状態は <code>websocket-relay</code> です）。</p>
 
       <div class="callout callout-info">
         <div class="callout-icon">🛡️</div>

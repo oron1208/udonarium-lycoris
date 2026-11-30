@@ -71,7 +71,8 @@ const pressItem = (s, words) => s.js('(() => { const li = ' + visibleItems + '.f
   process.env.SKYWAY_APP_ID = 'test-app';
   process.env.SKYWAY_SECRET_KEY = 'test-secret';
   try {
-    env = await fixture(build, 'built-page', 14879, 20079);
+    // LYCORIS_SERVER_SOURCE points at another server file to try with these pages, as a package under test does.
+    env = await fixture(build, 'built-page', 14879, 20079, process.env.LYCORIS_SERVER_SOURCE ? { serverSource: path.resolve(process.env.LYCORIS_SERVER_SOURCE) } : {});
     const a = await env.browser('a', { before: shutSkyWay('silent'), hooks: false });
     const main = await a.js('[...document.scripts].map(s => s.src.split("/").pop()).find(n => /^main-/.test(n)) || "main.js"');
     const hooks = await a.js('typeof window.ng');
