@@ -41,6 +41,7 @@ interface ResourceEdit {
   replace: string;
   reuseText?: string;
   groups?: number[];
+  expression?: string;
   isDiceRoll: boolean;
   calcAns: number;
   nowOrMax: string;
@@ -71,6 +72,8 @@ interface DiceRollResult {
 interface ResourceByCharacter{
   resourceCommand : string;
   object : GameCharacter;
+  // コロンなしのロール（コマンドの間にあった断片）。拡張ダイスボットが効いている卓で、resourceEditProcess が振る。
+  plainRoll?: boolean;
 }
 
 interface BuffByCharacter{
@@ -280,6 +283,9 @@ export class DiceBot extends GameObject {
         }else{
          text = StringUtil.toHalfWidth(chatMessage.text);
         }
+        // 拡張ダイスボットが効いている卓では、コマンド（: や &）を含む行のコロンなしのロールは resourceEditProcess が振る（$n で使い回せるように）。
+        // 二度振りにならないように、ここでは振らない。
+        if (this.extendedDiceBotOn() && text.split(/\s/).some(piece => /^(t?[:&][^:：&＆])+/i.test(piece))) return;
 
         const gameType: string = chatMessage.tags ? chatMessage.tags[0] : '';
 
@@ -658,11 +664,16 @@ export class DiceBot extends GameObject {
       let buffCommand: string[] = [];
       let allEditList: ResourceEdit[] = null;
 
+      // 拡張ダイスボット: コロンなしの断片も、コマンドの間にあったときは順番の通りに振る（「1d10 :HP-$1」の 1d10 が $1 になる）。対象を何体も指定したときは最初の対象についてだけ。
+      // コマンドが1つも無い行は今まで通りの経路が振る（二度振りにならないように、ここでは触らない）。
+      const hasCommand = splitText.some(piece => /^(t?[:&][^:：&＆])+/i.test(piece));
+      const plainPieces = hasCommand && this.extendedDiceBotOn() && oneMessageTargetContext === messageTargetContext[0];
       for (const chktxt of splitText) {
         Logger.debug('chktxt=' + chktxt);
         if ( chktxt.match(/^(t?[:&][^:：&＆])+/gi)){
           //正常。処理無し
         }else{
+          if (plainPieces && chktxt.trim()) resourceByCharacter.push({ resourceCommand: chktxt, object: sendFromObject, plainRoll: true });
           continue;
         }
 
@@ -780,6 +791,7 @@ export class DiceBot extends GameObject {
       oneResourceEdit.reuseText = reg3Half !== StringUtil.toHalfWidth(reg3) ? StringUtil.toHalfWidth(reg3) : '';
       const commandPrefix = oneResourceEdit.operator == '-' ? '-' : '';
       oneResourceEdit.command = commandPrefix + reg3Half + '+(1d1-1)';
+      oneResourceEdit.expression = reg3Half;
       // 操作量C()とダイスロールが必要な場合分けをしないために+(1d1-1)を付加してダイスロール命令にしている
 
       Logger.debug( reg1 + '/' + reg2 + '/' + reg3 );
@@ -823,6 +835,87 @@ export class DiceBot extends GameObject {
       joined.push(piece);
     }
     return joined;
+  }
+
+  /** ダイスボットの結果の文字列（「DoubleCross : (2DX10+5) ＞ 8[4,8]+5 ＞ 13」）から、最後の整数を読む。
+   *  末尾に言葉が続くとき（「… ＞ 13 ＞ 成功」）はその前の整数。整数が無ければ null。 */
+  private botResultValue(result: string): number {
+    const parts = result.split(' ＞ ');
+    for (let n = parts.length - 1; n >= 1; n--) {
+      if (/^[+-]?\d+$/.test(parts[n].trim())) return parseInt(parts[n], 10);
+    }
+    return null;
+  }
+
+  /** コマンドの式を振る。標準の書き方は今まで通り（符号を付けて +(1d1-1) を足した形）。
+   *  それが読めず、卓が標準以外のダイスボットのときは、式をそのまま渡してみる（DX3rd の「2dx+5」など）。
+   *  結果の最後の数が出目で、引くか足すかはコマンドの記号が決める。$n では1つのかたまりとして数える。どちらでも読めなければ false。 */
+  private async rollEditCommand(edit: ResourceEdit, gameSystem: GameSystemClass): Promise<boolean> {
+    try {
+      const rollResult = await DiceBot.diceRollAsync(edit.command, gameSystem);
+      const splitResult = rollResult.result.split(' ＞ ');
+      if (rollResult.result && splitResult.length >= 2) {
+        edit.diceResult = splitResult[splitResult.length - 2].replace(/\+\(1\[1\]\-1\)$/, '');
+        const resultMatch = rollResult.result.match(/([-+]?\d+)$/); // 計算結果だけ格納
+        edit.calcAns = parseInt(resultMatch[1], 10);
+        edit.groups = this.rolledGroups(rollResult.result, edit.calcAns);
+        return true;
+      }
+    } catch (e) {
+      Logger.error(e);
+    }
+    if (!gameSystem || gameSystem.ID === 'DiceBot' || !edit.expression) return false;
+    try {
+      // 「:HP-(2dx+5)」のように括弧でくくってあるときは、括弧の中身でもう一度。
+      const bare = edit.expression.replace(/^\((.*)\)$/, '$1');
+      let rollResult = await DiceBot.diceRollAsync(edit.expression, gameSystem);
+      let value = rollResult.result ? this.botResultValue(rollResult.result) : null;
+      if (value === null && bare !== edit.expression) {
+        rollResult = await DiceBot.diceRollAsync(bare, gameSystem);
+        value = rollResult.result ? this.botResultValue(rollResult.result) : null;
+        if (value !== null) edit.expression = bare;
+      }
+      if (value === null) return false;
+      edit.calcAns = edit.operator === '-' ? -value : value;
+      edit.groups = [value];
+      edit.isDiceRoll = true;
+      edit.reuseText = '';
+      edit.diceResult = (edit.operator === '-' ? '-' : edit.operator) + '(' + edit.expression + ' → ' + value + ')';
+      return true;
+    } catch (e) {
+      Logger.error(e);
+    }
+    return false;
+  }
+
+  /** コマンドを含む行にあった、コロンなしのロール（「1d10 :HP-$1」の 1d10、「2dx+5 :HP-$1」の 2dx+5）。
+   *  拡張ダイスボットが効いている卓では、コマンドを含む行はこちらが振る。まだ使える $n があれば置き換えてから振り、
+   *  結果は普通のロールと同じように出す。その最後の数を、この行のコマンドの $n の対象に加える（ひみつのロールは加えない）。 */
+  private async rollPlainPiece(piece: ResourceByCharacter, sender: GameCharacter, all: ResourceByCharacter[], rolls: Map<GameCharacter, number[]>, gameSystem: GameSystemClass, originalMessage: ChatMessage) {
+    const mine = this.rollsFor(rolls, sender);
+    const shown = this.useRolls(piece.resourceCommand, mine, true);
+    try {
+      const rollResult = await DiceBot.diceRollAsync(this.useRolls(piece.resourceCommand, mine), gameSystem);
+      if (!rollResult.result) return;
+      if (shown !== piece.resourceCommand) {
+        // 結果の先頭に書かれる式を、$1(7) の形で示す。
+        const parts = rollResult.result.split(' ＞ ');
+        parts[0] = gameSystem.ID + ' : (' + shown + ')';
+        rollResult.result = parts.join(' ＞ ');
+      }
+      this.sendResultMessage(rollResult, originalMessage);
+      const value = rollResult.isSecret ? null : this.botResultValue(rollResult.result);
+      if (value === null || !rolls) return;
+      const objects = all.filter(x => !x.plainRoll && x.object).map(x => x.object);
+      if (sender) objects.push(sender);
+      for (const object of new Set(objects)) {
+        let list = rolls.get(object);
+        if (!list) { list = []; rolls.set(object, list); }
+        list.push(value);
+      }
+    } catch (e) {
+      Logger.error(e);
+    }
   }
 
   /** 拡張ダイスボットが効いているか。今見ている卓の設定に従う。分からなければ切れているものとする。 */
@@ -906,28 +999,22 @@ export class DiceBot extends GameObject {
 
     let targetObjects: GameCharacter[] = [];
     Logger.debug('resourceEditProcess');
+    let failed = false;
     for ( const res of resourceByCharacter ){
+      if (failed && !res.plainRoll) continue;
+      if (res.plainRoll) { await this.rollPlainPiece(res, sendFromObject, resourceByCharacter, rolls, gameSystem, originalMessage); continue; }
       let oneText = res.resourceCommand;
       let targeted = oneText.match(/^t:/i) ? true :false;
       let obj :GameCharacter;
       if (targeted) {
         let object = res.object;
         let oneResourceEdit: ResourceEdit = this.defaultResourceEdit();
-        if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, object, targeted, this.rollsFor(rolls, object)) )return;
+        if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, object, targeted, this.rollsFor(rolls, object)) ){ failed = true; continue; }
         if (oneResourceEdit.operator != '>') {
-          // ダイスロール及び四則演算
-          try {
-            const rollResult = await DiceBot.diceRollAsync(oneResourceEdit.command, gameSystem);
-            if (!rollResult.result) { return null; }
-            const splitResult = rollResult.result.split(' ＞ ');
-            oneResourceEdit.diceResult = splitResult[splitResult.length - 2].replace(/\+\(1\[1\]\-1\)$/, '');
-            const resultMatch = rollResult.result.match(/([-+]?\d+)$/); // 計算結果だけ格納
-            oneResourceEdit.calcAns = parseInt(resultMatch[1], 10);
-            oneResourceEdit.groups = this.rolledGroups(rollResult.result, oneResourceEdit.calcAns);
-          } catch (e) {
-            Logger.error(e);
-          }
+          // ダイスロール及び四則演算。標準の書き方が読めなければ、ゲーム固有の書き方としてもう一度試す。
+          if (!(await this.rollEditCommand(oneResourceEdit, gameSystem))) { failed = true; }
         }
+        if (failed) continue;
         this.showRolls(oneResourceEdit, this.rollsFor(rolls, object));
         this.keepRoll(rolls, object, oneResourceEdit);
         allEditList.push( oneResourceEdit);
@@ -939,21 +1026,12 @@ export class DiceBot extends GameObject {
         }else{
           obj = sendFromObject;
           let oneResourceEdit: ResourceEdit = this.defaultResourceEdit();
-          if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, obj, targeted, this.rollsFor(rolls, obj)) )return;
+          if ( !this.resourceCommandToEdit(oneResourceEdit, oneText, obj, targeted, this.rollsFor(rolls, obj)) ){ failed = true; continue; }
           if (oneResourceEdit.operator != '>') {
-            // ダイスロール及び四則演算
-            try {
-              const rollResult = await DiceBot.diceRollAsync(oneResourceEdit.command, gameSystem);
-              if (!rollResult.result) { return null; }
-              const splitResult = rollResult.result.split(' ＞ ');
-              oneResourceEdit.diceResult = splitResult[splitResult.length - 2].replace(/\+\(1\[1\]\-1\)$/, '');
-              const resultMatch = rollResult.result.match(/([-+]?\d+)$/); // 計算結果だけ格納
-              oneResourceEdit.calcAns = parseInt(resultMatch[1], 10);
-              oneResourceEdit.groups = this.rolledGroups(rollResult.result, oneResourceEdit.calcAns);
-            } catch (e) {
-              Logger.error(e);
-            }
+            // ダイスロール及び四則演算。標準の書き方が読めなければ、ゲーム固有の書き方としてもう一度試す。
+            if (!(await this.rollEditCommand(oneResourceEdit, gameSystem))) { failed = true; }
           }
+          if (failed) continue;
           this.showRolls(oneResourceEdit, this.rollsFor(rolls, obj));
           this.keepRoll(rolls, obj, oneResourceEdit);
           allEditList.push( oneResourceEdit);
@@ -992,6 +1070,8 @@ export class DiceBot extends GameObject {
       }
     }
 
+    // 読めないコマンドがあったときは、この発言のリソースを何も変えない（コロンなしのロールはすでに振って出している）。
+    if (failed) return;
     this.resourceBuffEdit( allEditList , repBuffCommandList, originalMessage, isSecret);
     return;
   }

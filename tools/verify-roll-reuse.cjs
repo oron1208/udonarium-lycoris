@@ -209,6 +209,86 @@ const switchOn = async (s, t, on) => {
     const rolled = await lastWord(a), afterRoll = await both(a, b, piece.id);
     report('a-roll-with-words-after-it-still-rolls', !!rolled && /1d100/i.test(rolled) && /(＞|→)\s*\d+/.test(rolled) && same(afterRoll.a, before.a), { word: rolled });
 
+    // 4a. A roll without a colon, in a line with a command, is rolled once and is $1: "1d10 :HP-$1".
+    const log = s => s.js('(() => { const cw = ng.getComponent(document.querySelector("chat-window")); return cw.chatTab.chatMessages.slice(-30).map(m => (m.from || "?") + "|" + (m.name || "") + "|" + m.text); })()');
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, '1d10 :HP-$1'); await delay(1500);
+    const plainLog = await log(a), plainAfter = await both(a, b, piece.id);
+    const plainLine = plainLog.filter(t => /DiceBot : \(1D10\) → \d+$/.test(t)).pop() || '';
+    const plainK = Number((plainLine.match(/→ (\d+)$/) || [])[1]);
+    report('a-roll-without-a-colon-is-rolled-once-and-is-the-first-number',
+      !!plainLine && plainLog.filter(t => /\(1D10\)/.test(t)).length === 1 && before.a.hp - plainAfter.a.hp === plainK && plainAfter.a.mp === before.a.mp && plainAfter.b.hp === plainAfter.a.hp,
+      { plainK, hp: before.a.hp + '->' + plainAfter.a.hp, roll: plainLine, last: await lastWord(a) });
+
+    // 4b. A roll without a colon can use the numbers itself: ":HP-1d10 2d6+1+($1*5)". HP moves by the 1d10 only.
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-1d10 2d6+1+($1*5)'); await delay(1500);
+    const reusedLog = await log(a), reusedAfter = await both(a, b, piece.id);
+    const commandWord = String(await lastWord(a)).match(/HP:(\d+)-(\d+)\[\2\]/) || [];
+    const commandK = Number(commandWord[2]);
+    const plainWord = reusedLog.filter(t => /\(2d6\+1\+\(\$1\(/.test(t)).pop() || '';
+    const plainTotal = Number((plainWord.match(/→ (\d+)$/) || [])[1]);
+    const six = plainTotal - 5 * commandK - 1;
+    report('a-roll-without-a-colon-can-use-the-numbers-itself',
+      commandK >= 1 && plainWord.includes('($1(' + commandK + ')*5)') && six >= 2 && six <= 12 && before.a.hp - reusedAfter.a.hp === commandK && reusedAfter.a.mp === before.a.mp,
+      { commandK, plainTotal, six, plain: plainWord.slice(-100) });
+
+    // 4c. A roll without a colon after a command that cannot be read is still rolled: ":HP-$5 1d6".
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, ':HP-$5 1d6'); await delay(1500);
+    const refusedLog = await log(a), refusedAfter = await both(a, b, piece.id);
+    report('a-roll-without-a-colon-after-an-unread-command-is-still-rolled',
+      same(refusedAfter.a, before.a) && refusedAfter.b.hp === before.b.hp && refusedAfter.b.mp === before.b.mp && refusedLog.some(t => /DiceBot : \(1D6\) → \d+$/.test(t)),
+      { tail: refusedLog.slice(-3) });
+
+    // 4d. A secret roll without a colon is rolled in secret and is not $1: "s1d6 :HP-$1".
+    before = await both(a, b, piece.id);
+    await say(a, piece.id, 's1d6 :HP-$1'); await delay(1500);
+    const hiddenLog = await log(a), hiddenAfter = await both(a, b, piece.id);
+    report('a-secret-roll-without-a-colon-is-not-a-number-to-reuse',
+      same(hiddenAfter.a, before.a) && hiddenAfter.b.hp === before.b.hp && hiddenLog.some(t => /Secret-BCDice/.test(t)),
+      { tail: hiddenLog.slice(-3) });
+
+    // 4e-4h. With DX3rd chosen for the tab, its own way of writing works inside a command and as a roll without a colon.
+    const sendWith = (s, id, type, text) => s.js('(() => { const ci = ng.getComponent(document.querySelector("chat-window chat-input")); ci.gameType = ' + JSON.stringify(type) + '; ci.sendFrom = ' + JSON.stringify(id) + '; ci.text = ' + JSON.stringify(text) + '; ci.sendChat(null); return ci.gameType; })()');
+    const dxLines = [];
+    for (const line of [':HP-(2dx+5)', ':HP-(2dx+5) :MP-$1', '2dx+5 :HP-$1', ':HP-1d10 :MP-$1']) {
+      const n0 = await both(a, b, piece.id);
+      await sendWith(a, piece.id, 'DoubleCross', line); await delay(1800);
+      const n1 = await both(a, b, piece.id);
+      dxLines.push({ line, hp: n0.a.hp - n1.a.hp, mp: n0.a.mp - n1.a.mp, sameOnB: n1.b.hp === n1.a.hp && n1.b.mp === n1.a.mp, tail: (await log(a)).slice(-3) });
+    }
+    await sendWith(a, piece.id, 'DiceBot', '1d6'); await delay(1200);
+    const lastNum = t => Number((String(t).match(/(\d+)\s*$/) || [])[1]);
+    const [dx1, dx2, dx3, dx4] = dxLines;
+    const dxValue = Number(((dx1.tail[2] || '').match(/\(2dx\+5 → (\d+)\)/) || [])[1]);
+    report('the-games-own-way-of-writing-works-inside-a-command', dx1.hp >= 7 && dx1.hp === dxValue && dx1.sameOnB, dx1);
+    report('the-games-own-roll-is-a-number-to-reuse', dx2.hp >= 7 && dx2.mp === dx2.hp && dx2.sameOnB, dx2);
+    report('the-games-own-roll-without-a-colon-is-rolled-once-and-is-the-first-number', dx3.hp >= 7 && dx3.hp === lastNum(dx3.tail[1]) && dx3.mp === 0 && dx3.sameOnB, dx3);
+    report('the-usual-way-still-works-with-the-game-chosen', dx4.hp >= 1 && dx4.hp <= 10 && dx4.mp === dx4.hp && dx4.sameOnB, dx4);
+
+    // 4i-4l. The same with Sword World 2.5 and D&D 5th; and a line without a command is rolled once, as always.
+    for (const [type, lines, name] of [
+      ['SwordWorld2.5', [':HP-(k20@10+5) :MP-$1', 'k20@10+5 :HP-$1', 'k20@10+5'], 'sword-world'],
+      ['DungeonsAndDragons5', [':HP-(1d20+5)', '1d20+5 :HP-$1', '1d20+5'], 'd-and-d'],
+    ]) {
+      const got = [];
+      for (const line of lines) {
+        const n0 = await both(a, b, piece.id);
+        await sendWith(a, piece.id, type, line); await delay(1800);
+        const n1 = await both(a, b, piece.id);
+        got.push({ line, hp: n0.a.hp - n1.a.hp, mp: n0.a.mp - n1.a.mp, sameOnB: n1.b.hp === n1.a.hp && n1.b.mp === n1.a.mp, tail: (await log(a)).slice(-3) });
+      }
+      const [inside, plain, alone] = got;
+      const plainTotal = Number((String(plain.tail[1]).match(/→ (\d+)( ＞ .*?)?$/) || [])[1]);
+      const aloneResults = alone.tail.filter(t => t.startsWith('System-BCDice|'));
+      report(name + '-works-inside-a-command-and-as-a-number-to-reuse',
+        (type === 'SwordWorld2.5' ? inside.hp >= 2 && inside.mp === inside.hp : inside.hp >= 6 && inside.mp === 0) && inside.sameOnB &&
+        plain.hp >= 2 && plain.hp === plainTotal && plain.mp === 0 && plain.sameOnB, { inside: { hp: inside.hp, mp: inside.mp }, plain: { hp: plain.hp, mp: plain.mp, total: plainTotal } });
+      report(name + '-line-without-a-command-is-rolled-once', aloneResults.length === 1 && alone.hp === 0, { results: aloneResults.length, tail: alone.tail });
+    }
+    await sendWith(a, piece.id, 'DiceBot', '1d6'); await delay(1200);
+
     // 4. A number that was never rolled: the line is not understood, and nothing changes, as with any line the dice bot cannot read.
     before = await both(a, b, piece.id);
     await say(a, piece.id, ':HP-1d10 :MP-$5');

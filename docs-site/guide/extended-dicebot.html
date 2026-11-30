@@ -232,7 +232,7 @@
 
         <p style="color: var(--text-dim); line-height: 1.8; margin-bottom: 16px;">
           リソース操作（<code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">:HP-1d10</code> など）で、<strong style="color: var(--text);">同じ発言の中で振った出目</strong>を <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$1</code>, <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$2</code>… で使い回せます。<br>
-          <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$n</code> は「そのコマがこの発言の中で n 番目に振ったダイスのかたまりの出目」です。
+          <code style="background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px;">$n</code> は「この発言の中で n 番目に振ったダイスのかたまりの出目」です。コマンドで振ったものも、コロンなしのロールも数に入ります。
         </p>
 
         <div class="example-flow">
@@ -265,6 +265,9 @@
           <li><span class="guide-feature-icon">🎲</span>1つのコマンドにダイスのかたまりが2つ以上あるときは、かたまりごとに数えます。「:HP-(1d10+2d6) :MP-$2」では、$1 が 1d10 の出目、$2 が 2d6 の合計です。</li>
           <li><span class="guide-feature-icon">🎯</span>t: で何体も対象にしたときは、コマごとに数えます。</li>
           <li><span class="guide-feature-icon">✏️</span>「+」や「-」の前後にスペースを入れても大丈夫です。「:HP-1d10 + 2d6」は「:HP-1d10+2d6」と同じです。コマンドとコマンドの間はスペースで区切ります。符号は最初のダイスだけにかかるので、「:HP-1d10+2d6」は HP が 1d10 だけ減って 2d6 だけ増えます。両方減らすときは「:HP-(1d10+2d6)」としてください。</li>
+          <li><span class="guide-feature-icon">🎲</span>コロンなしのロールも数に入ります。「1d10 :HP-$1」は 1d10 を普通に振って、その出目を HP から引きます。コロンなしの式でも $n が使えます（「:HP-1d10 2d6+1+($1*5)」）。ひみつのロール（s1d6）は数に入りません。読めないコマンドがあっても、コロンなしのロールは振れます。</li>
+          <li><span class="guide-feature-icon">🎮</span>ゲーム固有の書き方も使えます。タブで DX3rd を選んでいるときは「:HP-(2dx+5)」が HP から 2dx+5 の結果だけ引き、その結果が $1 です（「:HP-(2dx+5) :侵蝕率+$1」）。Sword World 2.5 の「:HP-(k20@10+5)」、D&amp;D 5版の「:HP-(1d20+5)」も同じです。結果が数で終わらないコマンド（fc など）はリソース操作には使えません。</li>
+
           <li><span class="guide-feature-icon">🚫</span>振っていない番号（$5 など）の行や、拡張ダイスボットがOFFの卓では、その行は読めないものとして何も変えません。</li>
         </ul>
 
